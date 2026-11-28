@@ -125,7 +125,7 @@ server.listen(0, async () => {
 
     // push helpers
     assert.equal((await call(admin, 'GET', '/api/push/status')).data.devices, 0);
-    assert.deepEqual((await call(admin, 'POST', '/api/push/test', {})).data, { devices: 0, delivered: 0 });
+    assert.equal((await call(admin, 'POST', '/api/push/test', {})).data.devices, 0);
     assert.equal((await call(null, 'POST', '/api/push/resubscribe', { oldEndpoint: 'x', subscription: { endpoint: 'y' } })).status, 404);
 
     // ---- Android app (FCM) alerts
@@ -144,7 +144,8 @@ server.listen(0, async () => {
     await new Promise((r) => setTimeout(r, 300));
     assert.ok(fcmSent.find((m) => m.token === 'guard-phone' && m.data.kind === 'approved' && m.data.entryId === String(fe.id)), 'guard phone got approval');
     assert.ok(fcmSent.find((m) => m.token === 'admin-phone' && m.data.kind === 'closed'), 'admin alert closed');
-    assert.deepEqual((await call(g1, 'POST', '/api/push/test', {})).data, { devices: 1, delivered: 1 });
+    { const t = (await call(g1, 'POST', '/api/push/test', {})).data;
+      assert.deepEqual([t.devices, t.delivered, t.android.serverReady, t.android.appConfig], [1, 1, true, true]); }
     await call(g1, 'POST', '/api/push/fcm/remove', { token: 'guard-phone' });
     assert.equal((await call(g1, 'GET', '/api/push/status')).data.android, 0);
 

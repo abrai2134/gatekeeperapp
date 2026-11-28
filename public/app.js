@@ -132,16 +132,43 @@ async function checkPush() {
 async function testPush(btn) {
   btn && (btn.disabled = true);
   try {
-    if (Native) {
-      Native.retryRegister();
-      toast('🔒 Lock the phone now – the test alert comes in 5 seconds', 'ok');
-    } else if (!S.pushOn) await enablePush();
-    const r = await api('/api/push/test', { body: { delay: Native ? 5 : 0 } });
-    if (!r.devices) toast('No phone/browser is registered for your login. Tap Enable first.', 'err');
-    else if (!r.delivered) toast('Sending failed. Tap Enable again, then retry.', 'err');
-    else toast(`Test sent to ${r.delivered} device(s). Lock the phone – it should pop up within seconds.`, 'ok');
+    if (Native) Native.retryRegister();
+    else if (!S.pushOn) await enablePush();
+    toast('🔒 Lock the phone now – the test comes in 5 seconds', 'ok');
+    const r = await api('/api/push/test', { body: { delay: 5 } });
+    showTestResult(r);
   } catch (e) { toast(e.message, 'err'); }
   btn && (btn.disabled = false);
+}
+// Explains exactly why a test did or did not reach this phone
+function showTestResult(r) {
+  const a = r.android || {}, w = r.web || {};
+  const lines = [];
+  let ok = false;
+  if (Native) {
+    const st = nativeStatus() || {};
+    if (!a.appConfig) lines.push('❌ <b>Server is missing google-services.json.</b> In Render → Environment → Secret Files, add the file named <b>google-services.json</b> (step 2).');
+    if (!a.serverReady) lines.push('❌ <b>Server is missing the Firebase private key.</b> In Render → Environment → Secret Files, add the file named <b>firebase-service-account.json</b> (step 2), then wait for the redeploy.');
+    if (a.appConfig && a.serverReady && !a.devices) lines.push(`❌ <b>This phone is not connected for alerts yet.</b> ${st.error ? 'Reason: ' + esc(st.error) + '. ' : ''}Close the app fully, open it again, then retry.`);
+    if (a.devices && !a.delivered) lines.push('❌ <b>Google refused the message.</b> The Firebase files on Render may be from different projects – download both again from the same Firebase project.');
+    if (a.delivered) {
+      ok = true;
+      lines.push(`✅ Sent to ${a.delivered} Android phone(s) for your login.`);
+      if (!st.fullScreen) lines.push('⚠️ <b>Full-screen alerts</b> not allowed – only a small notification will show. Tap Fix below.');
+      if (!st.notifications) lines.push('⚠️ <b>Notifications</b> are off or silent for Gatekeeper. Tap Fix below.');
+      if (!st.battery) lines.push('⚠️ <b>Battery optimisation</b> is on – alerts may be late when the phone sleeps.');
+      lines.push('If nothing appeared on the lock screen: Phone Settings → Apps → Gatekeeper → Notifications → <b>Gate entry requests</b> → turn on <b>Lock screen</b>, <b>Pop on screen</b> and <b>Sound</b>.');
+    }
+  } else {
+    if (!w.devices) lines.push('❌ <b>This browser is not registered for notifications.</b> Tap Enable notifications and allow.');
+    else if (!w.delivered) lines.push('❌ Sending failed. Tap Re-enable, then test again.');
+    else { ok = true; lines.push(`✅ Sent to ${w.delivered} browser/phone(s).`); }
+    lines.push('📱 On Android, a website cannot show alerts on the <b>lock screen</b> reliably. Install the <b>Gatekeeper Android app</b> for full-screen alerts.');
+  }
+  openModal(`
+    <div class="result ${ok ? 'ok' : 'no'}" style="padding:18px"><div class="big" style="font-size:22px">${ok ? 'Test sent' : 'Test not delivered'}</div></div>
+    ${lines.map((l) => `<p style="margin:8px 0">${l}</p>`).join('')}
+    <button class="btn block primary" style="margin-top:12px" data-action="close">OK</button>`, { type: 'test' });
 }
 async function enablePush() {
   if (!pushSupported()) { toast('This browser does not support notifications. On iPhone, add the app to Home Screen first.', 'err'); return; }

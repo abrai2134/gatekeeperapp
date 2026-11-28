@@ -299,10 +299,19 @@ app.get('/app', (req, res) => res.redirect(process.env.ANDROID_APK_URL || 'https
 app.post('/api/push/test', auth, async (req, res) => {
   const delay = Math.min(10, Math.max(0, Number(req.body?.delay) || 0));
   if (delay) await wait(delay * 1000); // gives time to lock the phone before the test arrives
-  const results = await pushToUsers([req.user.id], {
-    title: '🔔 Test notification', body: `Notifications are working for ${req.user.name} ✔`, tag: 'test', kind: 'test',
-  });
-  res.json({ devices: results.length, delivered: results.filter(Boolean).length });
+  const payload = { title: '🔔 Test notification', body: `Notifications are working for ${req.user.name} ✔`, tag: 'test', kind: 'test' };
+  const webSubs = db.prepare('SELECT endpoint, data FROM push_subs WHERE user_id = ?').all(req.user.id);
+  const tokens = db.prepare('SELECT token FROM fcm_tokens WHERE user_id = ?').all(req.user.id);
+  const [webRes, androidRes] = await Promise.all([
+    Promise.all(webSubs.map((s) => sendPush(s, payload))),
+    Promise.all(tokens.map((t) => sendFcm(t.token, payload))),
+  ]);
+  const web = { devices: webRes.length, delivered: webRes.filter(Boolean).length };
+  const android = {
+    devices: androidRes.length, delivered: androidRes.filter(Boolean).length,
+    serverReady: fcm.enabled, appConfig: !!fcm.clientConfig,
+  };
+  res.json({ devices: web.devices + android.devices, delivered: web.delivered + android.delivered, web, android });
 });
 app.post('/api/push/unsubscribe', auth, (req, res) => {
   if (req.body?.endpoint) db.prepare('DELETE FROM push_subs WHERE endpoint = ?').run(req.body.endpoint);
