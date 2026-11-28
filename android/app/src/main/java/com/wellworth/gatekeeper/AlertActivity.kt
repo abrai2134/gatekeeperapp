@@ -109,7 +109,7 @@ class AlertActivity : Activity() {
             "approved" -> { showResult(true, entry, i); startRing(R.raw.gate_ok, loop = false) }
             "rejected" -> { showResult(false, entry, i); startRing(R.raw.gate_no, loop = false) }
             else -> {
-                showSimple("✔ Full-screen alerts are working", i.getStringExtra("body") ?: "", Color.parseColor("#2563EB"))
+                showSimple("✔ Full-screen alerts are working", i.getStringExtra("body") ?: "", Color.parseColor("#B5121B"))
                 startRing(R.raw.gate_ok, loop = false)
             }
         }
@@ -367,7 +367,7 @@ class AlertActivity : Activity() {
         stateListAnimator = null
     }
 
-    private fun linkButton(label: String, color: Int = Color.parseColor("#2563EB"), onClick: () -> Unit) = Button(this).apply {
+    private fun linkButton(label: String, color: Int = Color.parseColor("#C8102E"), onClick: () -> Unit) = Button(this).apply {
         text = label
         textSize = 16f
         isAllCaps = false

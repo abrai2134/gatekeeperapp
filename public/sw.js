@@ -6,7 +6,7 @@ self.addEventListener('push', (event) => {
   let data = {};
   try { data = event.data.json(); } catch { data = { title: 'Gatekeeper', body: event.data && event.data.text() }; }
   const urgent = data.kind === 'request' || data.kind === 'rejected';
-  event.waitUntil(self.registration.showNotification(data.title || 'Gatekeeper', {
+  event.waitUntil(self.registration.showNotification(data.title || 'Well Worth Gatekeeper', {
     body: data.body || '',
     tag: data.tag,
     renotify: true,             // sound + pop again even if an older one with the same tag is showing

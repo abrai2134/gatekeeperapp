@@ -120,7 +120,7 @@ class MainActivity : Activity() {
         <body style="font-family:sans-serif;text-align:center;padding:60px 20px;color:#0f172a">
         <div style="font-size:56px">📶</div><h2>No connection</h2>
         <p>Check mobile data / Wi-Fi and try again.</p>
-        <button onclick="location.href='${Prefs.serverUrl}/'" style="font-size:18px;padding:14px 28px;border:0;border-radius:12px;background:#2563eb;color:#fff">Retry</button>
+        <button onclick="location.href='${Prefs.serverUrl}/'" style="font-size:18px;padding:14px 28px;border:0;border-radius:12px;background:#c8102e;color:#fff">Retry</button>
         </body></html>
     """.trimIndent()
 

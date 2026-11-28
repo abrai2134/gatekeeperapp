@@ -13,7 +13,7 @@ const S = {
   users: [],
   socket: null,
   connected: false,
-  draft: { category: 'VISITOR', photo: null, person_id: null, search: '' },
+  draft: { category: 'STAFF', photo: null, person_id: null, search: '' },
   people: [],           // saved staff & vendors
   decisionQueue: [],    // admin: pending request ids to pop up
   pushOn: false,
@@ -164,7 +164,7 @@ function showTestResult(r) {
     if (!w.devices) lines.push('❌ <b>This browser is not registered for notifications.</b> Tap Enable notifications and allow.');
     else if (!w.delivered) lines.push('❌ Sending failed. Tap Re-enable, then test again.');
     else { ok = true; lines.push(`✅ Sent to ${w.delivered} browser/phone(s).`); }
-    lines.push('📱 On Android, a website cannot show alerts on the <b>lock screen</b> reliably. Install the <b>Gatekeeper Android app</b> for full-screen alerts.');
+    lines.push('📱 On Android, a website cannot show alerts on the <b>lock screen</b> reliably. Install the <b>Well Worth Gatekeeper Android app</b> for full-screen alerts.');
   }
   openModal(`
     <div class="result ${ok ? 'ok' : 'no'}" style="padding:18px"><div class="big" style="font-size:22px">${ok ? 'Test sent' : 'Test not delivered'}</div></div>
@@ -559,7 +559,7 @@ function render() {
   app.innerHTML = `
     <header class="topbar">
       <img class="logo" src="/icon.svg" alt="">
-      <div class="grow"><div class="title">Gatekeeper<span class="conn ${S.connected ? 'on' : ''}" title="${S.connected ? 'Live' : 'Offline'}"></span></div>
+      <div class="grow"><div class="title">Well Worth Gatekeeper<span class="conn ${S.connected ? 'on' : ''}" title="${S.connected ? 'Live' : 'Offline'}"></span></div>
         <div class="sub">${esc(S.user.name)} · ${isAdmin() ? 'Admin' : 'Gate guard'} · ${esc(unitLabel)}</div></div>
       <button data-action="logout">Logout</button>
     </header>
@@ -589,7 +589,7 @@ function viewHTML() {
 function loginHTML() {
   return `<div class="login"><form class="card" id="login-form">
     <img class="logo" src="/icon.svg" alt="">
-    <h1>Gatekeeper</h1>
+    <h1>Well Worth Gatekeeper</h1>
     <p class="muted small" style="text-align:center;margin:4px 0 10px">Gate entry · approval · exit register</p>
     <label for="lu">Username</label><input id="lu" name="username" autocomplete="username" autocapitalize="none" required>
     <label for="lp">Password</label><div class="pw-wrap"><input id="lp" name="password" type="password" autocomplete="current-password" required><button type="button" class="pw-eye" data-action="toggle-pw" aria-label="Show password" title="Show password">👁</button></div>
@@ -602,6 +602,8 @@ const FIELDS = ['visitor_name', 'phone', 'persons_count', 'company', 'purpose', 
 function captureForm() {
   const f = $('#entry-form');
   if (!f) return null;
+  const det = f.querySelector('details.mat');
+  if (det) S.draft.matOpen = det.open;
   const o = {};
   for (const k of FIELDS) if (f.elements[k]) o[k] = f.elements[k].value;
   return o;
@@ -641,57 +643,50 @@ function personListHTML() {
     ${p.has_photo ? `<img src="/api/people/${p.id}/photo?t=${encodeURIComponent(S.token)}" alt="">` : `<span class="pi">${CAT[cat].icon}</span>`}
     <span class="pt"><b>${esc(p.name)}</b><small>${esc([p.company, p.phone].filter(Boolean).join(' · '))}</small></span></button>`).join('');
 }
+const FORM_CATS = ['STAFF', 'VENDOR']; // categories the guard can choose
 function newEntryHTML() {
+  if (!FORM_CATS.includes(S.draft.category)) S.draft.category = 'STAFF';
   const cat = S.draft.category;
-  const P = cat !== 'MATERIAL';
-  const saved = cat === 'STAFF' || cat === 'VENDOR';
-  const picked = saved && S.draft.person_id ? S.people.find((p) => p.id === S.draft.person_id) : null;
-  const nameLabel = { VISITOR: 'Visitor name *', STAFF: 'Staff name *', VENDOR: 'Vendor / person name *', MATERIAL: 'Party / driver name *' }[cat];
+  const isStaff = cat === 'STAFF';
+  const picked = S.draft.person_id ? S.people.find((p) => p.id === S.draft.person_id) : null;
   return `<form id="entry-form" class="card" autocomplete="off">
-    <div class="seg seg4">
-      ${Object.entries(CAT).map(([k, c]) => `<button type="button" class="${cat === k ? 'on' : ''}" data-action="etype" data-type="${k}">${c.icon} ${c.label}</button>`).join('')}
+    <div class="seg">
+      ${FORM_CATS.map((k) => `<button type="button" class="${cat === k ? 'on' : ''}" data-action="etype" data-type="${k}">${CAT[k].icon} ${CAT[k].label}</button>`).join('')}
     </div>
     ${S.user.role !== 'guard' ? `<label>Unit</label><select name="unit_id">${S.units.map((u) => `<option value="${u.id}">${esc(u.name)}</option>`).join('')}</select>` : ''}
-    ${saved ? `
-    <label>Select ${CAT[cat].label.toLowerCase()} <span class="muted">(tap a name – details fill in automatically)</span></label>
-    <input id="person-search" type="search" placeholder="🔍 Search name, mobile, ${cat === 'STAFF' ? 'department' : 'company'}…" value="${esc(S.draft.search)}">
+    <label>Select ${isStaff ? 'staff' : 'vendor'} <span class="muted">(tap a name – details fill in automatically)</span></label>
+    <input id="person-search" type="search" placeholder="🔍 Search name, mobile, ${isStaff ? 'department' : 'company'}…" value="${esc(S.draft.search)}">
     <div id="person-list" class="person-list">${personListHTML()}</div>
     ${picked ? `<div class="banner" style="margin:10px 0 0">✔ Selected: <b>${esc(picked.name)}</b>${picked.has_photo ? ' · saved photo will be used' : ''}
-      <button type="button" class="btn sm" data-action="clear-person">Change</button></div>` : ''}` : ''}
+      <button type="button" class="btn sm" data-action="clear-person">Change</button></div>` : ''}
     <div class="two">
-      <div><label>${nameLabel}</label><input name="visitor_name" required${cat === 'MATERIAL' ? ' list="vendor-names"' : ''}></div>
+      <div><label>${isStaff ? 'Staff name *' : 'Vendor / person name *'}</label><input name="visitor_name" required></div>
       <div><label>Mobile no.</label><input name="phone" type="tel" inputmode="tel"></div>
     </div>
-    ${cat === 'STAFF' ? `
+    ${isStaff ? `
     <div class="two">
       <div><label>Department / designation</label><input name="company" placeholder="e.g. Production, Accounts, Driver"></div>
       <div><label>Purpose</label><input name="purpose" value="Duty" placeholder="Duty, overtime, return from field…"></div>
     </div>
-    <label>Vehicle no.</label><input name="vehicle_no" style="text-transform:uppercase">` : P ? `
+    <label>Vehicle no.</label><input name="vehicle_no" style="text-transform:uppercase">` : `
     <div class="two">
-      <div><label>${cat === 'VENDOR' ? 'Vendor firm / company' : 'Company / coming from'}</label><input name="company"></div>
-      <div><label>Whom to meet</label><input name="whom_to_meet"></div>
+      <div><label>Vendor firm / company</label><input name="company" list="vendor-companies"></div>
+      <div><label>Whom to meet / department</label><input name="whom_to_meet"></div>
     </div>
-    <label>Purpose of visit</label><input name="purpose" placeholder="${cat === 'VENDOR' ? 'Service, repair, delivery, collection…' : 'Meeting, interview, service, delivery…'}">
+    <label>Purpose</label><input name="purpose" placeholder="Service, repair, delivery, collection…">
     <div class="two">
       <div><label>No. of persons</label><input name="persons_count" type="number" min="1" value="1"></div>
-      <div><label>ID proof (type / no.)</label><input name="id_proof" placeholder="Aadhaar / DL …"></div>
-    </div>
-    <label>Vehicle no.</label><input name="vehicle_no" style="text-transform:uppercase">` : `
-    <label>Material description *</label><textarea name="material_desc" required placeholder="e.g. Steel pipes 2 inch, compressor spares…"></textarea>
-    <div class="two">
-      <div><label>Quantity</label><input name="material_qty" placeholder="e.g. 20 nos / 2 boxes"></div>
-      <div><label>Challan / invoice no.</label><input name="challan_no"></div>
-    </div>
-    <div class="two">
-      <div><label>Supplier / company</label><input name="company" list="vendor-companies"></div>
       <div><label>Vehicle no.</label><input name="vehicle_no" style="text-transform:uppercase"></div>
     </div>
-    <div class="two">
-      <div><label>For department / person</label><input name="whom_to_meet"></div>
-      <div><label>Purpose / remark</label><input name="purpose"></div>
-    </div>`}
-    <datalist id="vendor-names">${[...new Set(S.people.filter((p) => p.category === 'VENDOR' && p.active).map((p) => p.name))].map((n) => `<option value="${esc(n)}">`).join('')}</datalist>
+    <details class="mat" ${S.draft.matOpen ? 'open' : ''}>
+      <summary>📦 Material with vendor (optional)</summary>
+      <label>Material description</label><textarea name="material_desc" placeholder="e.g. Steel pipes 2 inch, compressor spares…"></textarea>
+      <div class="two">
+        <div><label>Quantity</label><input name="material_qty" placeholder="e.g. 20 nos / 2 boxes"></div>
+        <div><label>Challan / invoice no.</label><input name="challan_no"></div>
+      </div>
+    </details>
+    <label>ID proof (type / no.)</label><input name="id_proof" placeholder="Aadhaar / DL …">`}
     <datalist id="vendor-companies">${[...new Set(S.people.filter((p) => p.category === 'VENDOR' && p.active && p.company).map((p) => p.company))].map((n) => `<option value="${esc(n)}">`).join('')}</datalist>
     <label>Photo</label>
     <div class="photo-box">
@@ -745,7 +740,7 @@ function reportsHTML() {
     ${isSuper() ? `<div><label>Unit</label><select name="unit_id"><option value="">All units</option>${S.units.map((u) => `<option value="${u.id}" ${String(f.unit_id) === String(u.id) ? 'selected' : ''}>${esc(u.name)}</option>`).join('')}</select></div>` : ''}
     <div><label>From</label><input type="date" name="from" value="${f.from}"></div>
     <div><label>To</label><input type="date" name="to" value="${f.to}"></div>
-    <div><label>Category</label><select name="category"><option value="">All</option>${Object.entries(CAT).map(([k, c]) => `<option value="${k}" ${f.category === k ? 'selected' : ''}>${c.icon} ${c.label}</option>`).join('')}</select></div>
+    <div><label>Category</label><select name="category"><option value="">All</option>${Object.entries(CAT).filter(([k]) => FORM_CATS.includes(k) || f.category === k || S.report.rows.some((r) => catOf(r) === k)).map(([k, c]) => `<option value="${k}" ${f.category === k ? 'selected' : ''}>${c.icon} ${c.label}</option>`).join('')}</select></div>
     <div><label>Status</label><select name="status"><option value="">All</option>${['PENDING', 'APPROVED', 'REJECTED', 'EXITED'].map((s) => `<option value="${s}" ${f.status === s ? 'selected' : ''}>${statusLabel(s)}</option>`).join('')}</select></div>
     <div><label>Search</label><input name="q" value="${esc(f.q)}" placeholder="name, phone, vehicle…"></div>
     <div class="row" style="flex-wrap:nowrap;grid-column:span 2"><button class="btn primary grow">Show</button><button type="button" class="btn" data-action="csv">⬇ Excel/CSV</button></div>
@@ -926,7 +921,7 @@ function accountHTML() {
     <p class="muted small" style="margin-bottom:0">Not popping up on screen? See the phone settings steps from your admin (Android: Notifications → "Pop on screen"; battery → Unrestricted).</p>
   </div>
   <div class="card" style="margin-bottom:14px">
-    <b>📱 Android phone?</b> Install the Gatekeeper app for <b>full-screen alerts</b> that pop up in front of everything, even on the lock screen.
+    <b>📱 Android phone?</b> Install the Well Worth Gatekeeper app for <b>full-screen alerts</b> that pop up in front of everything, even on the lock screen.
     <div style="margin-top:10px"><a class="btn primary" href="/app" style="text-decoration:none;display:inline-block">⬇ Download Android app</a></div>
   </div>
   ${pwFormHTML()}`;
@@ -966,7 +961,7 @@ document.addEventListener('click', async (ev) => {
       const keep = captureForm();
       const changed = S.draft.category !== el.dataset.type;
       S.draft.category = el.dataset.type;
-      if (changed) { S.draft.person_id = null; S.draft.search = ''; }
+      if (changed) { S.draft.person_id = null; S.draft.search = ''; S.draft.matOpen = false; $('#entry-form')?.remove(); } // fresh form for the other category
       render();
       if (keep && !changed) restoreForm(keep);
       if (changed && (S.draft.category === 'STAFF' || S.draft.category === 'VENDOR')) loadPeople().then(() => { const k = captureForm(); render(); if (k) restoreForm(k); });
