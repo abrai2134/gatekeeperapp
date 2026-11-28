@@ -28,7 +28,7 @@ function nativeStatus() {
 }
 const NATIVE_STEPS = [
   ['registered', 'Phone connected to server for alerts', null],
-  ['notifications', 'Notifications allowed (set to Alert / Pop on screen)', 'notifications'],
+  ['notifications', 'Notifications allowed with sound (Alert / Pop on screen)', 'notifications'],
   ['fullScreen', 'Full-screen alerts allowed (shows on lock screen)', 'fullscreen'],
   ['overlay', 'Display over other apps (popup while phone is in use)', 'overlay'],
   ['battery', 'Battery: not optimised (alerts while phone sleeps)', 'battery'],
@@ -84,7 +84,7 @@ document.addEventListener('pointerdown', () => {
   audioCtx?.resume?.();
 }, { capture: true });
 function beep(pattern) {
-  if (!audioCtx) return;
+  if (Native || !audioCtx) return; // inside the Android app the phone plays its own alarm sound
   let t = audioCtx.currentTime;
   for (const [freq, dur] of pattern) {
     const o = audioCtx.createOscillator(), g = audioCtx.createGain();

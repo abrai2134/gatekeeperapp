@@ -173,7 +173,7 @@ class MainActivity : Activity() {
         val nm = getSystemService(NotificationManager::class.java)
         if (!nm.areNotificationsEnabled()) return false
         val ch = nm.getNotificationChannel(Alerts.CH_REQUEST)
-        return ch == null || ch.importance >= NotificationManager.IMPORTANCE_HIGH
+        return ch == null || (ch.importance >= NotificationManager.IMPORTANCE_HIGH && ch.sound != null)
     }
 
     private fun fullScreenOk(): Boolean =

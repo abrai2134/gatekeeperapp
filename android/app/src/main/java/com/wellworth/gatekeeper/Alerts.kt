@@ -9,7 +9,8 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.drawable.Icon
 import android.media.AudioAttributes
-import android.media.RingtoneManager
+import android.media.MediaPlayer
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
@@ -35,38 +36,36 @@ class GateMessagingService : FirebaseMessagingService() {
 }
 
 object Alerts {
-    const val CH_REQUEST = "gate_requests"
-    const val CH_RESULT = "gate_results"
+    // v2: own bundled sounds (Android does not allow changing the sound of an existing channel)
+    const val CH_REQUEST = "gate_requests_v2"
+    const val CH_APPROVED = "gate_approved_v2"
+    const val CH_REJECTED = "gate_rejected_v2"
     const val TEST_ID = 999_999
+
+    fun soundUri(ctx: Context, raw: Int): Uri = Uri.parse("android.resource://${ctx.packageName}/$raw")
 
     fun createChannels(ctx: Context) {
         val nm = ctx.getSystemService(NotificationManager::class.java)
-        val alarmSound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
-            ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+        for (old in listOf("gate_requests", "gate_results")) nm.deleteNotificationChannel(old)
         val alarmAttrs = AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_ALARM)
+            .setUsage(AudioAttributes.USAGE_ALARM) // uses alarm volume: plays even when ringer is on silent/vibrate
             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
             .build()
-        val request = NotificationChannel(CH_REQUEST, "Gate entry requests", NotificationManager.IMPORTANCE_HIGH).apply {
-            description = "Rings and shows a full-screen alert when a visitor or material is waiting at the gate"
-            setSound(alarmSound, alarmAttrs)
-            enableVibration(true)
-            vibrationPattern = longArrayOf(0, 700, 300, 700, 300, 700)
-            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
-            setBypassDnd(true)
-        }
-        val result = NotificationChannel(CH_RESULT, "Approve / reject results", NotificationManager.IMPORTANCE_HIGH).apply {
-            description = "Full-screen green / red alert when the admin approves or rejects"
-            setSound(
-                RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION),
-                AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION).build()
-            )
-            enableVibration(true)
-            vibrationPattern = longArrayOf(0, 400, 200, 400)
-            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
-            setBypassDnd(true)
-        }
-        nm.createNotificationChannels(listOf(request, result))
+        fun channel(id: String, name: String, desc: String, raw: Int, vib: LongArray) =
+            NotificationChannel(id, name, NotificationManager.IMPORTANCE_HIGH).apply {
+                description = desc
+                setSound(soundUri(ctx, raw), alarmAttrs)
+                enableVibration(true)
+                vibrationPattern = vib
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                setBypassDnd(true)
+            }
+        nm.createNotificationChannels(listOf(
+            channel(CH_REQUEST, "Gate entry requests", "Rings and shows a full-screen alert when a visitor or material is waiting at the gate",
+                R.raw.gate_alarm, longArrayOf(0, 700, 300, 700, 300, 700)),
+            channel(CH_APPROVED, "Approved alerts", "Full-screen green alert when the admin approves", R.raw.gate_ok, longArrayOf(0, 300, 150, 300)),
+            channel(CH_REJECTED, "Rejected alerts", "Full-screen red alert when the admin rejects", R.raw.gate_no, longArrayOf(0, 800, 300, 800, 300, 800)),
+        ))
     }
 
     fun cancel(ctx: Context, id: Int) {
@@ -83,7 +82,8 @@ object Alerts {
             return
         }
         if (MainActivity.isInForeground && kind != "test") {
-            // app is open on screen: the app itself shows the big popup
+            // app is open on screen: the app itself shows the big popup; we add the sound
+            playOnce(ctx, when (kind) { "approved" -> R.raw.gate_ok; "rejected" -> R.raw.gate_no; else -> R.raw.gate_alarm })
             MainActivity.nudge()
             return
         }
@@ -96,7 +96,7 @@ object Alerts {
         val fullScreen = PendingIntent.getActivity(
             ctx, id, alertIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val b = Notification.Builder(ctx, if (isRequest) CH_REQUEST else CH_RESULT)
+        val b = Notification.Builder(ctx, when (kind) { "approved" -> CH_APPROVED; "rejected" -> CH_REJECTED; else -> CH_REQUEST })
             .setSmallIcon(R.drawable.ic_stat_gate)
             .setColor(if (kind == "rejected") 0xFFDC2626.toInt() else if (kind == "approved") 0xFF16A34A.toInt() else 0xFFD97706.toInt())
             .setContentTitle(payload["title"] ?: "Gatekeeper")
@@ -123,6 +123,21 @@ object Alerts {
         if (Settings.canDrawOverlays(ctx)) {
             try { ctx.startActivity(alertIntent) } catch (e: Exception) { Log.w(TAG, "could not open alert", e) }
         }
+    }
+
+    fun playOnce(ctx: Context, raw: Int) {
+        try {
+            MediaPlayer().apply {
+                setAudioAttributes(AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ALARM)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build())
+                setDataSource(ctx, soundUri(ctx, raw))
+                setOnCompletionListener { it.release() }
+                prepare()
+                start()
+            }
+        } catch (e: Exception) { Log.w(TAG, "sound failed", e) }
     }
 
     private fun action(ctx: Context, id: Int, decision: String, label: String): Notification.Action {
