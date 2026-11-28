@@ -13,7 +13,8 @@ const S = {
   users: [],
   socket: null,
   connected: false,
-  draft: { entry_type: 'PERSON', photo: null },
+  draft: { category: 'VISITOR', photo: null, person_id: null, search: '' },
+  people: [],           // saved staff & vendors
   decisionQueue: [],    // admin: pending request ids to pop up
   pushOn: false,
 };
@@ -223,6 +224,7 @@ async function start() {
   if (Native) { try { Native.setSession(S.token, JSON.stringify(S.user)); } catch { /* ignore */ } }
   S.tab = isAdmin() ? 'requests' : 'new';
   S.units = await api('/api/units');
+  loadPeople();
   connectSocket();
   await refreshLive();
   checkPush().then(render);
@@ -350,11 +352,11 @@ function closeModal() { currentModal = null; $('#modal-root').innerHTML = ''; }
 function entryDetailsHTML(e) {
   const rows = [
     ['Unit', e.unit_name],
-    ['Type', e.entry_type === 'PERSON' ? '👤 Person / Visitor' : '📦 Material'],
+    ['Category', catLabel(e)],
     [e.entry_type === 'PERSON' ? 'Name' : 'Party / Driver', e.visitor_name],
     ['Persons', e.entry_type === 'PERSON' && e.persons_count > 1 ? e.persons_count : null],
     ['Mobile', e.phone ? `<a href="tel:${esc(e.phone)}">${esc(e.phone)}</a>` : null, true],
-    ['Company / From', e.company],
+    [catOf(e) === 'STAFF' ? 'Department' : catOf(e) === 'VENDOR' ? 'Vendor firm' : 'Company / From', e.company],
     ['Purpose', e.purpose],
     ['To meet', e.whom_to_meet],
     ['Material', e.material_desc],
@@ -388,7 +390,7 @@ function showNextDecision() {
 function openDecision(e) {
   const more = S.decisionQueue.filter((id) => id !== e.id && S.entries[id]?.status === 'PENDING').length;
   openModal(`
-    <div class="alert-head pulse">🔔 New ${e.entry_type === 'PERSON' ? 'visitor' : 'material'} at gate – ${esc(e.unit_name)}</div>
+    <div class="alert-head pulse">🔔 ${CAT[catOf(e)].icon} ${CAT[catOf(e)].label} at gate – ${esc(e.unit_name)}</div>
     <h3>${esc(e.visitor_name)}</h3>
     <div class="muted small">Waiting since ${fmtTime(e.requested_at)}${more ? ` · ${more} more waiting` : ''}</div>
     ${entryDetailsHTML(e)}
@@ -472,7 +474,7 @@ async function markExit(id, btn) {
 const statusLabel = (s) => ({ PENDING: 'WAITING', APPROVED: 'INSIDE', REJECTED: 'REJECTED', EXITED: 'OUT' }[s] || s);
 
 function entryCard(e, { actions = true } = {}) {
-  const icon = e.entry_type === 'PERSON' ? '👤' : '📦';
+  const icon = CAT[catOf(e)].icon;
   const img = e.has_photo
     ? `<img class="ph" loading="lazy" src="/api/entries/${e.id}/photo?t=${encodeURIComponent(S.token)}" alt="">`
     : `<div class="ph">${icon}</div>`;
@@ -496,6 +498,7 @@ function entryCard(e, { actions = true } = {}) {
     <div class="body">
       <div class="row" style="gap:6px"><span class="name grow">${esc(e.visitor_name)}${e.persons_count > 1 ? ` <span class="muted small">+${e.persons_count - 1}</span>` : ''}</span>
         <span class="pill ${e.status}">${statusLabel(e.status)}</span></div>
+      <div class="meta"><span class="pill cat ${catOf(e)}">${catLabel(e)}</span></div>
       ${isSuper() ? `<div class="meta">🏭 ${esc(e.unit_name)}</div>` : ''}
       ${line2 ? `<div class="meta">${line2}</div>` : ''}
       ${line3 ? `<div class="meta">${line3}</div>` : ''}
@@ -537,6 +540,7 @@ function tabsFor() {
   const inside = liveList('APPROVED').length;
   if (isAdmin()) {
     const t = [['requests', 'Requests', pending], ['inside', 'Inside', inside], ['today', 'Last 24h'], ['reports', 'Reports']];
+    t.push(['people', 'Staff & Vendors']);
     if (isSuper()) t.push(['units', 'Units'], ['users', 'Users']);
     t.push(['account', 'Account']);
     return t;
@@ -575,6 +579,7 @@ function viewHTML() {
     case 'today': return `<h2>Last 24 hours</h2>${listOrEmpty(liveList(), '📋', 'No entries in the last 24 hours')}`;
     case 'reports': return reportsHTML();
     case 'units': return unitsHTML();
+    case 'people': return peopleHTML();
     case 'users': return usersHTML();
     case 'account': return accountHTML();
     default: return '';
@@ -606,25 +611,68 @@ function restoreForm(o) {
   if (!f) return;
   for (const k of FIELDS) if (f.elements[k] && o[k] != null) f.elements[k].value = o[k];
 }
+const CAT = {
+  VISITOR: { icon: '👤', label: 'Visitor' },
+  STAFF: { icon: '🧑‍🔧', label: 'Staff' },
+  VENDOR: { icon: '🚚', label: 'Vendor' },
+  MATERIAL: { icon: '📦', label: 'Material' },
+};
+const catOf = (e) => e.category || (e.entry_type === 'MATERIAL' ? 'MATERIAL' : 'VISITOR');
+const catLabel = (e) => `${CAT[catOf(e)].icon} ${CAT[catOf(e)].label}`;
+
+async function loadPeople() {
+  try { S.people = await api('/api/people' + (isAdmin() ? '?all=1' : '')); } catch { /* ignore */ }
+}
+// saved staff / vendors matching the search box, most used first
+function peopleMatches(cat, q) {
+  q = (q || '').trim().toLowerCase();
+  return S.people
+    .filter((p) => p.category === cat && p.active && (!q || `${p.name} ${p.phone || ''} ${p.company || ''} ${p.vehicle_no || ''}`.toLowerCase().includes(q)))
+    .sort((a, b) => (b.last_seen_at || '').localeCompare(a.last_seen_at || '') || a.name.localeCompare(b.name))
+    .slice(0, 60);
+}
+function personListHTML() {
+  const cat = S.draft.category;
+  const list = peopleMatches(cat, S.draft.search);
+  if (!list.length) {
+    return `<div class="muted small" style="padding:8px 2px">${S.draft.search ? 'No match – fill the form below; the name will be saved automatically.' : `No ${CAT[cat].label.toLowerCase()} saved yet – fill the form below; the name will be saved for next time.`}</div>`;
+  }
+  return list.map((p) => `<button type="button" class="person ${S.draft.person_id === p.id ? 'on' : ''}" data-action="pick-person" data-id="${p.id}">
+    ${p.has_photo ? `<img src="/api/people/${p.id}/photo?t=${encodeURIComponent(S.token)}" alt="">` : `<span class="pi">${CAT[cat].icon}</span>`}
+    <span class="pt"><b>${esc(p.name)}</b><small>${esc([p.company, p.phone].filter(Boolean).join(' · '))}</small></span></button>`).join('');
+}
 function newEntryHTML() {
-  const t = S.draft.entry_type;
-  const P = t === 'PERSON';
+  const cat = S.draft.category;
+  const P = cat !== 'MATERIAL';
+  const saved = cat === 'STAFF' || cat === 'VENDOR';
+  const picked = saved && S.draft.person_id ? S.people.find((p) => p.id === S.draft.person_id) : null;
+  const nameLabel = { VISITOR: 'Visitor name *', STAFF: 'Staff name *', VENDOR: 'Vendor / person name *', MATERIAL: 'Party / driver name *' }[cat];
   return `<form id="entry-form" class="card" autocomplete="off">
-    <div class="seg">
-      <button type="button" class="${P ? 'on' : ''}" data-action="etype" data-type="PERSON">👤 Person</button>
-      <button type="button" class="${!P ? 'on' : ''}" data-action="etype" data-type="MATERIAL">📦 Material</button>
+    <div class="seg seg4">
+      ${Object.entries(CAT).map(([k, c]) => `<button type="button" class="${cat === k ? 'on' : ''}" data-action="etype" data-type="${k}">${c.icon} ${c.label}</button>`).join('')}
     </div>
     ${S.user.role !== 'guard' ? `<label>Unit</label><select name="unit_id">${S.units.map((u) => `<option value="${u.id}">${esc(u.name)}</option>`).join('')}</select>` : ''}
+    ${saved ? `
+    <label>Select ${CAT[cat].label.toLowerCase()} <span class="muted">(tap a name – details fill in automatically)</span></label>
+    <input id="person-search" type="search" placeholder="🔍 Search name, mobile, ${cat === 'STAFF' ? 'department' : 'company'}…" value="${esc(S.draft.search)}">
+    <div id="person-list" class="person-list">${personListHTML()}</div>
+    ${picked ? `<div class="banner" style="margin:10px 0 0">✔ Selected: <b>${esc(picked.name)}</b>${picked.has_photo ? ' · saved photo will be used' : ''}
+      <button type="button" class="btn sm" data-action="clear-person">Change</button></div>` : ''}` : ''}
     <div class="two">
-      <div><label>${P ? 'Visitor name *' : 'Party / driver name *'}</label><input name="visitor_name" required></div>
+      <div><label>${nameLabel}</label><input name="visitor_name" required${cat === 'MATERIAL' ? ' list="vendor-names"' : ''}></div>
       <div><label>Mobile no.</label><input name="phone" type="tel" inputmode="tel"></div>
     </div>
-    ${P ? `
+    ${cat === 'STAFF' ? `
     <div class="two">
-      <div><label>Company / coming from</label><input name="company"></div>
+      <div><label>Department / designation</label><input name="company" placeholder="e.g. Production, Accounts, Driver"></div>
+      <div><label>Purpose</label><input name="purpose" value="Duty" placeholder="Duty, overtime, return from field…"></div>
+    </div>
+    <label>Vehicle no.</label><input name="vehicle_no" style="text-transform:uppercase">` : P ? `
+    <div class="two">
+      <div><label>${cat === 'VENDOR' ? 'Vendor firm / company' : 'Company / coming from'}</label><input name="company"></div>
       <div><label>Whom to meet</label><input name="whom_to_meet"></div>
     </div>
-    <label>Purpose of visit</label><input name="purpose" placeholder="Meeting, interview, service, delivery…">
+    <label>Purpose of visit</label><input name="purpose" placeholder="${cat === 'VENDOR' ? 'Service, repair, delivery, collection…' : 'Meeting, interview, service, delivery…'}">
     <div class="two">
       <div><label>No. of persons</label><input name="persons_count" type="number" min="1" value="1"></div>
       <div><label>ID proof (type / no.)</label><input name="id_proof" placeholder="Aadhaar / DL …"></div>
@@ -636,13 +684,15 @@ function newEntryHTML() {
       <div><label>Challan / invoice no.</label><input name="challan_no"></div>
     </div>
     <div class="two">
-      <div><label>Supplier / company</label><input name="company"></div>
+      <div><label>Supplier / company</label><input name="company" list="vendor-companies"></div>
       <div><label>Vehicle no.</label><input name="vehicle_no" style="text-transform:uppercase"></div>
     </div>
     <div class="two">
       <div><label>For department / person</label><input name="whom_to_meet"></div>
       <div><label>Purpose / remark</label><input name="purpose"></div>
     </div>`}
+    <datalist id="vendor-names">${[...new Set(S.people.filter((p) => p.category === 'VENDOR' && p.active).map((p) => p.name))].map((n) => `<option value="${esc(n)}">`).join('')}</datalist>
+    <datalist id="vendor-companies">${[...new Set(S.people.filter((p) => p.category === 'VENDOR' && p.active && p.company).map((p) => p.company))].map((n) => `<option value="${esc(n)}">`).join('')}</datalist>
     <label>Photo</label>
     <div class="photo-box">
       ${S.draft.photo ? `<img src="${S.draft.photo}" alt="photo"><button type="button" class="btn sm" data-action="clear-photo">Remove</button>` : ''}
@@ -664,15 +714,18 @@ async function resizeImage(file, max = 900) {
   } finally { URL.revokeObjectURL(url); }
 }
 async function submitEntry(form) {
-  const body = { entry_type: S.draft.entry_type, photo: S.draft.photo };
+  const cat = S.draft.category;
+  const body = { entry_type: cat === 'MATERIAL' ? 'MATERIAL' : 'PERSON', category: cat, person_id: S.draft.person_id, photo: S.draft.photo };
   for (const k of FIELDS) if (form.elements[k]) body[k] = form.elements[k].value;
   if (body.vehicle_no) body.vehicle_no = body.vehicle_no.toUpperCase();
+  if (cat === 'STAFF' && !String(body.purpose || '').trim()) body.purpose = 'Duty';
   const btn = $('#send-btn'); btn.disabled = true; btn.textContent = 'Sending…';
   try {
     const e = await api('/api/entries', { body });
     S.entries[e.id] = e;
-    S.draft = { entry_type: S.draft.entry_type, photo: null };
+    S.draft = { category: cat, photo: null, person_id: null, search: '' };
     form.reset();
+    if (cat === 'STAFF' || cat === 'VENDOR') loadPeople();
     toast(`Sent to admin ✔ – ${e.visitor_name}. You will be notified.`, 'ok');
     S.tab = 'waiting';
     await refreshStats();
@@ -692,17 +745,17 @@ function reportsHTML() {
     ${isSuper() ? `<div><label>Unit</label><select name="unit_id"><option value="">All units</option>${S.units.map((u) => `<option value="${u.id}" ${String(f.unit_id) === String(u.id) ? 'selected' : ''}>${esc(u.name)}</option>`).join('')}</select></div>` : ''}
     <div><label>From</label><input type="date" name="from" value="${f.from}"></div>
     <div><label>To</label><input type="date" name="to" value="${f.to}"></div>
-    <div><label>Type</label><select name="type"><option value="">All</option><option value="PERSON" ${f.type === 'PERSON' ? 'selected' : ''}>Person</option><option value="MATERIAL" ${f.type === 'MATERIAL' ? 'selected' : ''}>Material</option></select></div>
+    <div><label>Category</label><select name="category"><option value="">All</option>${Object.entries(CAT).map(([k, c]) => `<option value="${k}" ${f.category === k ? 'selected' : ''}>${c.icon} ${c.label}</option>`).join('')}</select></div>
     <div><label>Status</label><select name="status"><option value="">All</option>${['PENDING', 'APPROVED', 'REJECTED', 'EXITED'].map((s) => `<option value="${s}" ${f.status === s ? 'selected' : ''}>${statusLabel(s)}</option>`).join('')}</select></div>
     <div><label>Search</label><input name="q" value="${esc(f.q)}" placeholder="name, phone, vehicle…"></div>
     <div class="row" style="flex-wrap:nowrap;grid-column:span 2"><button class="btn primary grow">Show</button><button type="button" class="btn" data-action="csv">⬇ Excel/CSV</button></div>
   </form>
   <p class="muted small">${rows.length} entries · ${done.length} went inside · ${exited.length} exited · average time inside: <b>${fmtDur(avg)}</b></p>
   ${rows.length ? `<div class="table-wrap"><table><thead><tr>
-    <th>#</th>${isSuper() ? '<th>Unit</th>' : ''}<th>Type</th><th>Name</th><th>Mobile</th><th>Company</th><th>Purpose / Material</th><th>Vehicle</th>
+    <th>#</th>${isSuper() ? '<th>Unit</th>' : ''}<th>Category</th><th>Name</th><th>Mobile</th><th>Company</th><th>Purpose / Material</th><th>Vehicle</th>
     <th>Requested</th><th>Status</th><th>Decided by</th><th>IN</th><th>OUT</th><th>Time inside</th></tr></thead><tbody>
     ${rows.map((r) => `<tr class="click" data-action="open" data-id="${r.id}"><td>${r.id}</td>${isSuper() ? `<td>${esc(r.unit_name)}</td>` : ''}
-      <td>${r.entry_type === 'PERSON' ? '👤' : '📦'}</td><td>${esc(r.visitor_name)}</td><td>${esc(r.phone)}</td><td>${esc(r.company)}</td>
+      <td>${catLabel(r)}</td><td>${esc(r.visitor_name)}</td><td>${esc(r.phone)}</td><td>${esc(r.company)}</td>
       <td>${esc(r.entry_type === 'PERSON' ? r.purpose : `${r.material_desc || ''}${r.material_qty ? ' × ' + r.material_qty : ''}`)}</td><td>${esc(r.vehicle_no)}</td>
       <td>${fmtFull(r.requested_at)}</td><td><span class="pill ${r.status}">${statusLabel(r.status)}</span></td><td>${esc(r.decided_by_name)}</td>
       <td>${fmtFull(r.in_time)}</td><td>${fmtFull(r.out_time)}</td><td>${r.in_time ? fmtDur(insideMs(r)) : ''}</td></tr>`).join('')}
@@ -710,7 +763,7 @@ function reportsHTML() {
 }
 function defaultFilters() {
   const d = new Date();
-  return { unit_id: '', from: ymd(new Date(d.getFullYear(), d.getMonth(), 1)), to: ymd(d), type: '', status: '', q: '' };
+  return { unit_id: '', from: ymd(new Date(d.getFullYear(), d.getMonth(), 1)), to: ymd(d), category: '', status: '', q: '' };
 }
 async function runReport(form) {
   const f = form ? Object.fromEntries(new FormData(form)) : (S.report.filters || defaultFilters());
@@ -720,7 +773,7 @@ async function runReport(form) {
   if (f.unit_id) p.set('unit_id', f.unit_id);
   if (f.from) p.set('from', new Date(`${f.from}T00:00:00`).toISOString());
   if (f.to) { const t = new Date(`${f.to}T00:00:00`); t.setDate(t.getDate() + 1); p.set('to', t.toISOString()); }
-  if (f.type) p.set('type', f.type);
+  if (f.category) p.set('category', f.category);
   if (f.status) p.set('status', f.status);
   if (f.q) p.set('q', f.q);
   try { S.report.rows = await api(`/api/entries?${p}`); } catch (e) { toast(e.message, 'err'); }
@@ -728,10 +781,10 @@ async function runReport(form) {
 }
 function downloadCSV() {
   const rows = S.report.rows;
-  const head = ['ID', 'Unit', 'Type', 'Name', 'Mobile', 'Company', 'Persons', 'Purpose', 'Whom to meet', 'Material', 'Qty', 'Challan', 'Vehicle', 'ID proof',
+  const head = ['ID', 'Unit', 'Category', 'Name', 'Mobile', 'Company', 'Persons', 'Purpose', 'Whom to meet', 'Material', 'Qty', 'Challan', 'Vehicle', 'ID proof',
     'Requested at', 'Requested by', 'Status', 'Decided at', 'Decided by', 'Admin remark', 'IN time', 'OUT time', 'Out by', 'Out remark', 'Minutes inside', 'Time inside'];
   const t = (iso) => (iso ? new Date(iso).toLocaleString() : '');
-  const lines = rows.map((r) => [r.id, r.unit_name, r.entry_type, r.visitor_name, r.phone, r.company, r.persons_count, r.purpose, r.whom_to_meet,
+  const lines = rows.map((r) => [r.id, r.unit_name, CAT[catOf(r)].label, r.visitor_name, r.phone, r.company, r.persons_count, r.purpose, r.whom_to_meet,
     r.material_desc, r.material_qty, r.challan_no, r.vehicle_no, r.id_proof, t(r.requested_at), r.requested_by_name, statusLabel(r.status), t(r.decided_at),
     r.decided_by_name, r.admin_remark, t(r.in_time), t(r.out_time), r.out_by_name, r.out_remark,
     r.in_time ? Math.round(insideMs(r) / 60000) : '', r.in_time ? fmtDur(insideMs(r)) : '']);
@@ -815,6 +868,42 @@ function nativeAlertsHTML() {
     <p class="muted small" style="margin-bottom:0">Tap <b>Send test alert</b>, then lock the phone straight away – the full-screen alert should appear within a few seconds. App version ${esc(Native.version())}</p>
   </div>`;
 }
+// ---- staff & vendors list (admin)
+function peopleHTML() {
+  const f = S.peopleFilter || (S.peopleFilter = { category: 'STAFF', q: '' });
+  const q = f.q.trim().toLowerCase();
+  const rows = S.people.filter((p) => p.category === f.category && (!q || `${p.name} ${p.phone || ''} ${p.company || ''} ${p.vehicle_no || ''}`.toLowerCase().includes(q)))
+    .sort((a, b) => b.active - a.active || a.name.localeCompare(b.name));
+  const isStaff = f.category === 'STAFF';
+  return `<h2>Staff &amp; Vendors</h2>
+  <p class="muted small" style="margin-top:-6px">Names saved here appear as a tap-to-select list in the guard's entry form. Guards' new names are added automatically.</p>
+  <div class="seg" style="max-width:420px">
+    <button type="button" class="${isStaff ? 'on' : ''}" data-action="people-cat" data-cat="STAFF">🧑‍🔧 Staff (${S.people.filter((p) => p.category === 'STAFF' && p.active).length})</button>
+    <button type="button" class="${!isStaff ? 'on' : ''}" data-action="people-cat" data-cat="VENDOR">🚚 Vendors (${S.people.filter((p) => p.category === 'VENDOR' && p.active).length})</button>
+  </div>
+  <form id="person-form" class="card" style="margin:10px 0 14px" autocomplete="off">
+    <b>+ Add ${isStaff ? 'staff member' : 'vendor'}</b>
+    <input type="hidden" name="category" value="${f.category}">
+    <div class="two">
+      <div><label>Name *</label><input name="name" required></div>
+      <div><label>Mobile</label><input name="phone" type="tel"></div>
+    </div>
+    <div class="two">
+      <div><label>${isStaff ? 'Department / designation' : 'Vendor firm / company'}</label><input name="company"></div>
+      <div><label>Vehicle no.</label><input name="vehicle_no" style="text-transform:uppercase"></div>
+    </div>
+    ${isSuper() ? `<label>Unit</label><select name="unit_id"><option value="">All units</option>${S.units.map((u) => `<option value="${u.id}">${esc(u.name)}</option>`).join('')}</select>` : ''}
+    <button class="btn primary" style="margin-top:12px">Save</button>
+  </form>
+  <input id="people-search" type="search" placeholder="🔍 Search" value="${esc(f.q)}" style="margin-bottom:10px">
+  ${rows.length ? `<div class="table-wrap"><table><thead><tr><th>Name</th><th>Mobile</th><th>${isStaff ? 'Department' : 'Company'}</th><th>Vehicle</th>${isSuper() ? '<th>Unit</th>' : ''}<th>Visits</th><th>Last seen</th><th></th></tr></thead><tbody>
+    ${rows.map((p) => `<tr style="${p.active ? '' : 'opacity:.5'}"><td><b>${esc(p.name)}</b></td><td>${esc(p.phone)}</td><td>${esc(p.company)}</td><td>${esc(p.vehicle_no)}</td>
+      ${isSuper() ? `<td>${esc(p.unit_name || 'All units')}</td>` : ''}<td>${p.visits}</td><td>${p.last_seen_at ? fmtFull(p.last_seen_at) : '—'}</td>
+      <td class="row" style="flex-wrap:nowrap"><button class="btn sm" data-action="edit-person" data-id="${p.id}">Edit</button>
+      <button class="btn sm" data-action="toggle-person" data-id="${p.id}">${p.active ? 'Remove' : 'Restore'}</button></td></tr>`).join('')}
+  </tbody></table></div>` : `<div class="empty"><div class="i">${isStaff ? '🧑‍🔧' : '🚚'}</div>No ${isStaff ? 'staff' : 'vendors'} saved yet</div>`}`;
+}
+
 function accountHTML() {
   if (Native) {
     return `<h2>My account</h2>
@@ -860,7 +949,7 @@ document.addEventListener('click', async (ev) => {
   if (a === 'overlay') { if (ev.target === el && currentModal?.type !== 'decision') closeModal(); return; }
   if (['quick-decide', 'exit'].includes(a) || (a === 'open' && ev.target.closest('button'))) ev.stopPropagation();
   switch (a) {
-    case 'tab': S.tab = el.dataset.tab; if (S.tab === 'units') loadUsers(); render(); window.scrollTo(0, 0); break;
+    case 'tab': S.tab = el.dataset.tab; if (S.tab === 'units') loadUsers(); if (['people', 'new'].includes(S.tab)) loadPeople().then(() => S.tab === 'people' && render()); render(); window.scrollTo(0, 0); break;
     case 'logout': if (confirm('Log out?')) logout(); break;
     case 'open': if (!ev.target.closest('button')) openEntry(id); break;
     case 'close': closeModal(); if (isAdmin()) showNextDecision(); break;
@@ -873,10 +962,47 @@ document.addEventListener('click', async (ev) => {
       break;
     }
     case 'exit': markExit(id, el); break;
-    case 'etype': { const keep = captureForm(); S.draft.entry_type = el.dataset.type; render(); if (keep) restoreForm(keep); break; }
+    case 'etype': {
+      const keep = captureForm();
+      const changed = S.draft.category !== el.dataset.type;
+      S.draft.category = el.dataset.type;
+      if (changed) { S.draft.person_id = null; S.draft.search = ''; }
+      render();
+      if (keep && !changed) restoreForm(keep);
+      if (changed && (S.draft.category === 'STAFF' || S.draft.category === 'VENDOR')) loadPeople().then(() => { const k = captureForm(); render(); if (k) restoreForm(k); });
+      break;
+    }
+    case 'pick-person': {
+      const p = S.people.find((x) => x.id === id);
+      if (!p) break;
+      const keep = captureForm() || {};
+      S.draft.person_id = p.id;
+      render();
+      restoreForm({ ...keep, visitor_name: p.name, phone: p.phone || '', company: p.company || '', vehicle_no: p.vehicle_no || '', id_proof: p.id_proof || '' });
+      $('#entry-form [name=purpose]')?.focus();
+      break;
+    }
+    case 'clear-person': { const keep = captureForm(); S.draft.person_id = null; render(); if (keep) restoreForm({ ...keep, visitor_name: '', phone: '', company: '', vehicle_no: '', id_proof: '' }); break; }
     case 'clear-photo': S.draft.photo = null; render(); break;
     case 'enable-push': enablePush(); break;
     case 'test-push': testPush(el); break;
+    case 'people-cat': S.peopleFilter.category = el.dataset.cat; render(); break;
+    case 'edit-person': {
+      const p = S.people.find((x) => x.id === id);
+      const name = prompt('Name', p.name); if (name == null) break;
+      const phone = prompt('Mobile', p.phone || ''); if (phone == null) break;
+      const company = prompt(p.category === 'STAFF' ? 'Department / designation' : 'Vendor firm / company', p.company || ''); if (company == null) break;
+      const vehicle = prompt('Vehicle no.', p.vehicle_no || ''); if (vehicle == null) break;
+      try { await api(`/api/people/${id}`, { method: 'PUT', body: { name, phone, company, vehicle_no: vehicle.toUpperCase() } }); await loadPeople(); render(); toast('Saved ✔', 'ok'); }
+      catch (e) { toast(e.message, 'err'); }
+      break;
+    }
+    case 'toggle-person': {
+      const p = S.people.find((x) => x.id === id);
+      if (p.active && !confirm(`Remove ${p.name} from the list? (Past entries are kept)`)) break;
+      try { await api(`/api/people/${id}`, { method: 'PUT', body: { active: !p.active } }); await loadPeople(); render(); } catch (e) { toast(e.message, 'err'); }
+      break;
+    }
     case 'native-fix': Native?.openSetting(el.dataset.name); break;
     case 'native-retry': Native?.retryRegister(); setTimeout(render, 2500); break;
     case 'render': render(); break;
@@ -918,6 +1044,23 @@ document.addEventListener('click', async (ev) => {
     default: break;
   }
 });
+document.addEventListener('input', (ev) => {
+  if (ev.target.id === 'people-search') {
+    S.peopleFilter.q = ev.target.value;
+    const pos = ev.target.selectionStart;
+    render();
+    const inp = $('#people-search'); inp.focus(); try { inp.setSelectionRange(pos, pos); } catch { /* ignore */ }
+  }
+  if (ev.target.id === 'person-search') {
+    S.draft.search = ev.target.value;
+    const box = $('#person-list');
+    if (box) box.innerHTML = personListHTML();
+  }
+  if (ev.target.name === 'visitor_name' && ev.target.form?.id === 'entry-form' && S.draft.person_id) {
+    const p = S.people.find((x) => x.id === S.draft.person_id);
+    if (p && p.name.toLowerCase() !== ev.target.value.trim().toLowerCase()) S.draft.person_id = null;
+  }
+});
 document.addEventListener('change', async (ev) => {
   if (ev.target.id === 'photo-input' && ev.target.files[0]) {
     try { const keep = captureForm(); S.draft.photo = await resizeImage(ev.target.files[0]); render(); if (keep) restoreForm(keep); } catch { toast('Could not read photo', 'err'); }
@@ -945,6 +1088,10 @@ document.addEventListener('submit', async (ev) => {
     } else if (f.id === 'user-form') {
       const body = Object.fromEntries(new FormData(f));
       await api('/api/users', { body }); toast(`Login created for ${body.name} ✔`, 'ok'); await loadUsers();
+    } else if (f.id === 'person-form') {
+      const body = Object.fromEntries(new FormData(f));
+      if (body.vehicle_no) body.vehicle_no = body.vehicle_no.toUpperCase();
+      await api('/api/people', { body }); toast(`${body.name} saved ✔`, 'ok'); await loadPeople(); render();
     } else if (f.id === 'pw-form') {
       await api('/api/me/password', { body: Object.fromEntries(new FormData(f)) }); f.reset(); toast('Password changed ✔', 'ok');
     }

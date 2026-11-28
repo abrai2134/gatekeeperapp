@@ -117,11 +117,11 @@ class AlertActivity : Activity() {
 
     // ---------------------------------------------------------------- admin: approve / reject
     private fun showRequest(e: JSONObject, i: Intent) {
-        val isPerson = e.optString("entry_type") != "MATERIAL"
+        val category = e.optString("category").ifBlank { if (e.optString("entry_type") == "MATERIAL") "MATERIAL" else "VISITOR" }
         val root = column(Color.WHITE)
 
         val head = text(
-            (if (isPerson) "🔔  VISITOR AT GATE" else "📦  MATERIAL AT GATE") +
+            when (category) { "STAFF" -> "🧑‍🔧  STAFF AT GATE"; "VENDOR" -> "🚚  VENDOR AT GATE"; "MATERIAL" -> "📦  MATERIAL AT GATE"; else -> "🔔  VISITOR AT GATE" } +
                 (e.optString("unit_name").takeIf { it.isNotBlank() }?.let { "\n$it" } ?: ""),
             20f, Color.WHITE, bold = true
         )
@@ -147,7 +147,7 @@ class AlertActivity : Activity() {
 
         val rows = listOf(
             "Mobile" to e.optString("phone"),
-            "Company / from" to e.optString("company"),
+            (when (category) { "STAFF" -> "Department"; "VENDOR" -> "Vendor firm"; else -> "Company / from" }) to e.optString("company"),
             "Purpose" to e.optString("purpose"),
             "To meet" to e.optString("whom_to_meet"),
             "Material" to e.optString("material_desc"),

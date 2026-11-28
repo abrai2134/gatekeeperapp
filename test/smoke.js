@@ -128,6 +128,24 @@ server.listen(0, async () => {
     assert.equal((await call(admin, 'POST', '/api/push/test', {})).data.devices, 0);
     assert.equal((await call(null, 'POST', '/api/push/resubscribe', { oldEndpoint: 'x', subscription: { endpoint: 'y' } })).status, 404);
 
+    // ---- staff & vendors: names are saved automatically and reused
+    const st1 = (await call(g1, 'POST', '/api/entries', { entry_type: 'PERSON', category: 'STAFF', visitor_name: 'Suresh Kumar', phone: '98200', company: 'Production', photo: 'data:image/png;base64,iVBORw0KGgo=' })).data;
+    assert.equal(st1.category, 'STAFF'); assert.ok(st1.person_id);
+    let people = (await call(g1, 'GET', '/api/people')).data;
+    assert.equal(people.length, 1); assert.equal(people[0].name, 'Suresh Kumar'); assert.equal(people[0].company, 'Production'); assert.equal(people[0].has_photo, 1);
+    const st2 = (await call(g1, 'POST', '/api/entries', { entry_type: 'PERSON', category: 'STAFF', visitor_name: 'suresh kumar', person_id: st1.person_id })).data;
+    assert.equal(st2.person_id, st1.person_id, 'same person reused');
+    assert.equal(st2.has_photo, 1, 'saved photo reused');
+    assert.equal((await call(g1, 'GET', '/api/people')).data[0].visits, 2);
+    assert.equal((await call(g2, 'GET', '/api/people')).data.length, 0, 'unit 2 does not see unit 1 staff');
+    const v = (await call(admin, 'POST', '/api/people', { category: 'VENDOR', name: 'ABC Electricals', phone: '777', unit_id: '' })).data;
+    assert.equal((await call(g2, 'GET', '/api/people')).data.length, 1, 'all-units vendor visible everywhere');
+    assert.equal((await call(g1, 'POST', '/api/people', { category: 'VENDOR', name: 'x' })).status, 403, 'guards cannot edit list');
+    await call(admin, 'PUT', `/api/people/${v.id}`, { active: false });
+    assert.equal((await call(g2, 'GET', '/api/people')).data.length, 0, 'removed vendor hidden');
+    assert.equal((await call(admin, 'GET', '/api/entries?category=STAFF')).data.length, 2);
+    for (const id of [st1.id, st2.id]) await call(admin, 'POST', `/api/entries/${id}/decision`, { decision: 'REJECTED' });
+
     // ---- Android app (FCM) alerts
     assert.deepEqual((await call(null, 'GET', '/api/android/config')).data, { appId: '1:123:android:abc', apiKey: 'KEY', projectId: 'demo', senderId: '123' });
     await call(admin, 'POST', '/api/push/fcm', { token: 'admin-phone' });
@@ -150,7 +168,7 @@ server.listen(0, async () => {
     assert.equal((await call(g1, 'GET', '/api/push/status')).data.android, 0);
 
     const stats = (await call(admin, 'GET', '/api/stats')).data;
-    assert.deepEqual([stats.pending, stats.inside, stats.today, stats.rejected], [0, 1, 4, 2]);
+    assert.deepEqual([stats.pending, stats.inside, stats.today, stats.rejected], [0, 1, 6, 4]);
     console.log('✔ all smoke tests passed');
   } catch (e) {
     console.error('✖', e); process.exitCode = 1;

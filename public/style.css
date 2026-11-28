@@ -139,3 +139,19 @@ tr.click:hover { background: #f8fafc; }
 .pw-eye { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); width: 44px; height: 40px;
   border: 0; background: transparent; font-size: 20px; cursor: pointer; border-radius: 8px; }
 .pw-eye:hover { background: #f1f5f9; }
+
+/* categories & saved staff / vendor picker */
+.seg4 { grid-template-columns: repeat(4, 1fr); }
+@media (max-width: 560px) { .seg4 { grid-template-columns: 1fr 1fr; } }
+.seg4 button { padding: 12px 6px; font-size: 15px; }
+.person-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px; max-height: 300px; overflow-y: auto; padding: 8px 2px 2px; }
+.person { display: flex; gap: 8px; align-items: center; text-align: left; padding: 8px; border: 2px solid var(--line); border-radius: 12px; background: #fff; cursor: pointer; min-width: 0; }
+.person.on { border-color: var(--brand); background: #eff6ff; }
+.person img, .person .pi { width: 38px; height: 38px; border-radius: 50%; object-fit: cover; flex: 0 0 38px; background: #e2e8f0; display: flex; align-items: center; justify-content: center; font-size: 20px; }
+.person .pt { min-width: 0; display: flex; flex-direction: column; }
+.person .pt b, .person .pt small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.person .pt small { color: var(--muted); }
+.pill.cat { background: #f1f5f9; color: #334155; }
+.pill.cat.STAFF { background: #ede9fe; color: #5b21b6; }
+.pill.cat.VENDOR { background: #ffedd5; color: #9a3412; }
+.pill.cat.MATERIAL { background: #dbeafe; color: #1e40af; }

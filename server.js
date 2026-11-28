@@ -89,7 +89,27 @@ CREATE TABLE IF NOT EXISTS fcm_tokens (
 );
 `);
 // upgrades for databases created by older versions
-for (const [col, def] of [['reminder_count', 'INTEGER NOT NULL DEFAULT 0'], ['last_reminded_at', 'TEXT']]) {
+db.exec(`
+CREATE TABLE IF NOT EXISTS people (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  category TEXT NOT NULL CHECK (category IN ('STAFF','VENDOR')),
+  unit_id INTEGER REFERENCES units(id),          -- NULL = all units
+  name TEXT NOT NULL,
+  phone TEXT,
+  company TEXT,                                   -- staff: department / designation; vendor: firm name
+  vehicle_no TEXT,
+  id_proof TEXT,
+  photo TEXT,
+  active INTEGER NOT NULL DEFAULT 1,
+  visits INTEGER NOT NULL DEFAULT 0,
+  last_seen_at TEXT,
+  created_by INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+CREATE INDEX IF NOT EXISTS idx_people_cat ON people(category, unit_id);
+`);
+for (const [col, def] of [['reminder_count', 'INTEGER NOT NULL DEFAULT 0'], ['last_reminded_at', 'TEXT'],
+  ['category', "TEXT NOT NULL DEFAULT 'VISITOR'"], ['person_id', 'INTEGER']]) {
   if (!db.prepare('PRAGMA table_info(entries)').all().some((c) => c.name === col)) db.exec(`ALTER TABLE entries ADD COLUMN ${col} ${def}`);
 }
 
@@ -387,7 +407,7 @@ app.put('/api/users/:id', auth, requireSuperAdmin, (req, res) => {
 
 // ---- entries
 const ENTRY_SELECT = `
-  SELECT e.id, e.unit_id, un.name AS unit_name, e.entry_type, e.visitor_name, e.phone, e.company, e.purpose,
+  SELECT e.id, e.unit_id, un.name AS unit_name, e.entry_type, e.category, e.person_id, e.visitor_name, e.phone, e.company, e.purpose,
          e.whom_to_meet, e.vehicle_no, e.id_proof, e.persons_count, e.material_desc, e.material_qty, e.challan_no,
          (e.photo IS NOT NULL) AS has_photo, e.status, e.requested_at, e.decided_at, e.admin_remark,
          e.in_time, e.out_time, e.out_remark,
@@ -403,27 +423,123 @@ function broadcastEntry(event, entry) {
   io.to(`unit:${entry.unit_id}`).to('admins:all').emit(event, entry);
 }
 
+const CATEGORIES = ['VISITOR', 'STAFF', 'VENDOR', 'MATERIAL'];
+db.exec("UPDATE entries SET category = 'MATERIAL' WHERE entry_type = 'MATERIAL' AND category = 'VISITOR'"); // older entries
+const CATEGORY_LABEL = { VISITOR: '👤 Visitor', STAFF: '🧑‍🔧 Staff', VENDOR: '🚚 Vendor', MATERIAL: '📦 Material' };
+
+// ---- saved staff & vendors (names come automatically in the entry form)
+const PEOPLE_COLS = 'p.id, p.category, p.unit_id, un.name AS unit_name, p.name, p.phone, p.company, p.vehicle_no, p.id_proof, (p.photo IS NOT NULL) AS has_photo, p.active, p.visits, p.last_seen_at, p.created_at';
+function peopleScope(user) {
+  const s = scopeUnit(user);
+  return s == null ? { sql: '', args: [] } : { sql: 'AND (p.unit_id IS NULL OR p.unit_id = ?)', args: [s] };
+}
+function findOrCreatePerson(user, unitId, category, b, photo) {
+  const name = clean(b.visitor_name, 100);
+  let p = null;
+  if (b.person_id) {
+    p = db.prepare('SELECT * FROM people WHERE id = ? AND category = ?').get(Number(b.person_id), category);
+    if (p && p.unit_id != null && Number(p.unit_id) !== Number(unitId)) p = null;
+  }
+  if (!p) {
+    p = db.prepare(`SELECT * FROM people WHERE category = ? AND name = ? COLLATE NOCASE AND (unit_id IS NULL OR unit_id = ?)
+                    ORDER BY active DESC, id LIMIT 1`).get(category, name, unitId);
+  }
+  if (!p) {
+    const r = db.prepare(`INSERT INTO people(category, unit_id, name, phone, company, vehicle_no, id_proof, photo, created_by)
+                          VALUES (?,?,?,?,?,?,?,?,?)`)
+      .run(category, unitId, name, clean(b.phone, 20), clean(b.company, 100), clean(b.vehicle_no, 30), clean(b.id_proof, 100), photo, user.id);
+    p = db.prepare('SELECT * FROM people WHERE id = ?').get(r.lastInsertRowid);
+  } else {
+    // fill in details that were missing before, keep the list up to date
+    db.prepare(`UPDATE people SET active = 1, visits = visits + 1, last_seen_at = ?,
+                  phone = COALESCE(?, phone), company = COALESCE(?, company), vehicle_no = COALESCE(?, vehicle_no),
+                  id_proof = COALESCE(id_proof, ?), photo = COALESCE(?, photo) WHERE id = ?`)
+      .run(now(), clean(b.phone, 20), clean(b.company, 100), clean(b.vehicle_no, 30), clean(b.id_proof, 100), photo, p.id);
+    p = db.prepare('SELECT * FROM people WHERE id = ?').get(p.id);
+    return p;
+  }
+  db.prepare('UPDATE people SET visits = visits + 1, last_seen_at = ? WHERE id = ?').run(now(), p.id);
+  return p;
+}
+
+app.get('/api/people', auth, (req, res) => {
+  const sc = peopleScope(req.user);
+  const where = ['1=1', sc.sql.replace(/^AND /, '') || '1=1'];
+  const args = [...sc.args];
+  if (req.query.category === 'STAFF' || req.query.category === 'VENDOR') { where.push('p.category = ?'); args.push(req.query.category); }
+  if (req.query.all !== '1' || req.user.role !== 'admin') where.push('p.active = 1');
+  if (req.query.unit_id && scopeUnit(req.user) == null) { where.push('(p.unit_id IS NULL OR p.unit_id = ?)'); args.push(Number(req.query.unit_id)); }
+  res.json(db.prepare(`SELECT ${PEOPLE_COLS} FROM people p LEFT JOIN units un ON un.id = p.unit_id
+                       WHERE ${where.join(' AND ')} ORDER BY p.category, p.name COLLATE NOCASE`).all(...args));
+});
+app.get('/api/people/:id/photo', auth, (req, res) => {
+  const p = db.prepare('SELECT unit_id, photo FROM people WHERE id = ?').get(req.params.id);
+  if (!p || !p.photo || (p.unit_id != null && !canAccessUnit(req.user, p.unit_id))) return res.status(404).end();
+  const m = /^data:(image\/[a-z+]+);base64,(.*)$/s.exec(p.photo);
+  if (!m) return res.status(404).end();
+  res.set('Content-Type', m[1]).set('Cache-Control', 'private, max-age=3600').send(Buffer.from(m[2], 'base64'));
+});
+app.post('/api/people', auth, requireRole('admin'), (req, res) => {
+  const b = req.body || {};
+  const category = b.category === 'VENDOR' ? 'VENDOR' : 'STAFF';
+  const name = clean(b.name, 100);
+  if (!name) return res.status(400).json({ error: 'Name is required' });
+  let unitId = b.unit_id ? Number(b.unit_id) : null;
+  if (scopeUnit(req.user) != null) unitId = scopeUnit(req.user);
+  if (db.prepare('SELECT 1 FROM people WHERE category = ? AND name = ? COLLATE NOCASE AND unit_id IS ? AND active = 1').get(category, name, unitId)) {
+    return res.status(400).json({ error: `${name} is already in the ${category.toLowerCase()} list` });
+  }
+  const r = db.prepare('INSERT INTO people(category, unit_id, name, phone, company, vehicle_no, id_proof, created_by) VALUES (?,?,?,?,?,?,?,?)')
+    .run(category, unitId, name, clean(b.phone, 20), clean(b.company, 100), clean(b.vehicle_no, 30), clean(b.id_proof, 100), req.user.id);
+  res.json(db.prepare(`SELECT ${PEOPLE_COLS} FROM people p LEFT JOIN units un ON un.id = p.unit_id WHERE p.id = ?`).get(r.lastInsertRowid));
+});
+app.put('/api/people/:id', auth, requireRole('admin'), (req, res) => {
+  const p = db.prepare('SELECT * FROM people WHERE id = ?').get(req.params.id);
+  if (!p || (p.unit_id != null && !canAccessUnit(req.user, p.unit_id)) || (p.unit_id == null && scopeUnit(req.user) != null)) {
+    return res.status(404).json({ error: 'Not found' });
+  }
+  const b = req.body || {};
+  const val = (k, max) => (k in b ? clean(b[k], max) : p[k]);
+  db.prepare('UPDATE people SET name=?, phone=?, company=?, vehicle_no=?, id_proof=?, active=?, category=?, unit_id=? WHERE id=?')
+    .run(val('name', 100) || p.name, val('phone', 20), val('company', 100), val('vehicle_no', 30), val('id_proof', 100),
+      'active' in b ? (b.active ? 1 : 0) : p.active,
+      b.category === 'VENDOR' || b.category === 'STAFF' ? b.category : p.category,
+      'unit_id' in b && scopeUnit(req.user) == null ? (b.unit_id ? Number(b.unit_id) : null) : p.unit_id, p.id);
+  if (b.removePhoto) db.prepare('UPDATE people SET photo = NULL WHERE id = ?').run(p.id);
+  res.json(db.prepare(`SELECT ${PEOPLE_COLS} FROM people p LEFT JOIN units un ON un.id = p.unit_id WHERE p.id = ?`).get(p.id));
+});
+
 app.post('/api/entries', auth, (req, res) => {
   const b = req.body || {};
   let unitId = req.user.role === 'guard' ? req.user.unit_id : Number(b.unit_id || req.user.unit_id);
   if (!unitId || !canAccessUnit(req.user, unitId)) return res.status(400).json({ error: 'Select a valid unit' });
   const type = b.entry_type === 'MATERIAL' ? 'MATERIAL' : 'PERSON';
+  const category = type === 'MATERIAL' ? 'MATERIAL' : (['STAFF', 'VENDOR'].includes(b.category) ? b.category : 'VISITOR');
   const name = clean(b.visitor_name, 100);
-  if (!name) return res.status(400).json({ error: type === 'PERSON' ? 'Visitor name is required' : 'Party / driver name is required' });
+  if (!name) {
+    const what = { VISITOR: 'Visitor name', STAFF: 'Staff name', VENDOR: 'Vendor name', MATERIAL: 'Party / driver name' }[category];
+    return res.status(400).json({ error: `${what} is required` });
+  }
   if (type === 'MATERIAL' && !clean(b.material_desc)) return res.status(400).json({ error: 'Material description is required' });
   let photo = null;
   if (typeof b.photo === 'string' && b.photo.startsWith('data:image/') && b.photo.length < 4_000_000) photo = b.photo;
-  const r = db.prepare(`INSERT INTO entries(unit_id, entry_type, visitor_name, phone, company, purpose, whom_to_meet,
+  let personId = null;
+  if (category === 'STAFF' || category === 'VENDOR') {
+    const p = findOrCreatePerson(req.user, unitId, category, b, photo);
+    personId = p.id;
+    if (!photo && p.photo) photo = p.photo; // reuse the saved photo
+  }
+  const r = db.prepare(`INSERT INTO entries(unit_id, entry_type, category, person_id, visitor_name, phone, company, purpose, whom_to_meet,
       vehicle_no, id_proof, persons_count, material_desc, material_qty, challan_no, photo, requested_by, requested_at)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-    .run(unitId, type, name, clean(b.phone, 20), clean(b.company, 100), clean(b.purpose, 300), clean(b.whom_to_meet, 100),
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+    .run(unitId, type, category, personId, name, clean(b.phone, 20), clean(b.company, 100), clean(b.purpose, 300), clean(b.whom_to_meet, 100),
       clean(b.vehicle_no, 30), clean(b.id_proof, 100), Math.max(1, parseInt(b.persons_count, 10) || 1),
       clean(b.material_desc, 500), clean(b.material_qty, 100), clean(b.challan_no, 50), photo, req.user.id, now());
   const entry = getEntry(r.lastInsertRowid);
   broadcastEntry('entry:new', entry);
   pushToUsers(adminIdsForUnit(unitId), {
-    title: `🔔 Entry request – ${entry.unit_name}`,
-    body: `${type === 'PERSON' ? '👤' : '📦'} ${entry.visitor_name}${entry.company ? ' (' + entry.company + ')' : ''}` +
+    title: `🔔 ${CATEGORY_LABEL[category].split(' ')[1]} at gate – ${entry.unit_name}`,
+    body: `${CATEGORY_LABEL[category].split(' ')[0]} ${entry.visitor_name}${entry.company ? ' (' + entry.company + ')' : ''}` +
       `${entry.purpose ? ' – ' + entry.purpose : ''}${entry.material_desc ? ' – ' + entry.material_desc : ''}\nTap to approve or reject`,
     tag: `entry-${entry.id}`, entryId: entry.id, kind: 'request', entry,
   });
@@ -441,6 +557,7 @@ app.get('/api/entries', auth, (req, res) => {
     if (st.length) { where.push(`e.status IN (${st.map(() => '?').join(',')})`); args.push(...st); }
   }
   if (req.query.type === 'PERSON' || req.query.type === 'MATERIAL') { where.push('e.entry_type = ?'); args.push(req.query.type); }
+  if (CATEGORIES.includes(req.query.category)) { where.push('e.category = ?'); args.push(req.query.category); }
   if (req.query.from) { where.push('e.requested_at >= ?'); args.push(new Date(req.query.from).toISOString()); }
   if (req.query.to) { where.push('e.requested_at < ?'); args.push(new Date(req.query.to).toISOString()); }
   if (req.query.q) {
