@@ -560,7 +560,7 @@ function loginHTML() {
     <h1>Gatekeeper</h1>
     <p class="muted small" style="text-align:center;margin:4px 0 10px">Gate entry · approval · exit register</p>
     <label for="lu">Username</label><input id="lu" name="username" autocomplete="username" autocapitalize="none" required>
-    <label for="lp">Password</label><input id="lp" name="password" type="password" autocomplete="current-password" required>
+    <label for="lp">Password</label><div class="pw-wrap"><input id="lp" name="password" type="password" autocomplete="current-password" required><button type="button" class="pw-eye" data-action="toggle-pw" aria-label="Show password" title="Show password">👁</button></div>
     <button class="btn primary block big" style="margin-top:16px">Log in</button>
   </form></div>`;
 }
@@ -818,8 +818,8 @@ function accountHTML() {
 function pwFormHTML() {
   return `<form id="pw-form" class="card">
     <b>Change password</b>
-    <label>Current password</label><input type="password" name="current" required autocomplete="current-password">
-    <label>New password (min 6)</label><input type="password" name="next" required minlength="6" autocomplete="new-password">
+    <label>Current password</label><div class="pw-wrap"><input type="password" name="current" required autocomplete="current-password"><button type="button" class="pw-eye" data-action="toggle-pw" aria-label="Show password" title="Show password">👁</button></div>
+    <label>New password (min 6)</label><div class="pw-wrap"><input type="password" name="next" required minlength="6" autocomplete="new-password"><button type="button" class="pw-eye" data-action="toggle-pw" aria-label="Show password" title="Show password">👁</button></div>
     <button class="btn primary" style="margin-top:12px">Change password</button>
   </form>`;
 }
@@ -853,6 +853,15 @@ document.addEventListener('click', async (ev) => {
     case 'native-fix': Native?.openSetting(el.dataset.name); break;
     case 'native-retry': Native?.retryRegister(); setTimeout(render, 2500); break;
     case 'render': render(); break;
+    case 'toggle-pw': {
+      const inp = el.parentElement.querySelector('input');
+      const show = inp.type === 'password';
+      inp.type = show ? 'text' : 'password';
+      el.textContent = show ? '🙈' : '👁';
+      el.title = el.ariaLabel = show ? 'Hide password' : 'Show password';
+      inp.focus();
+      break;
+    }
     case 'dismiss-push': localStorage.setItem('gk_push_dismiss', '1'); render(); break;
     case 'csv': downloadCSV(); break;
     case 'edit-unit': {

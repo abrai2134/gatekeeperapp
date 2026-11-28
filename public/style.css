@@ -132,3 +132,10 @@ tr.click:hover { background: #f8fafc; }
 .banner { background: #eff6ff; border: 1px solid #bfdbfe; color: #1e3a8a; border-radius: 12px; padding: 10px 12px; margin-bottom: 14px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .empty { text-align: center; color: var(--muted); padding: 40px 10px; }
 .empty .i { font-size: 40px; }
+
+/* show / hide password */
+.pw-wrap { position: relative; }
+.pw-wrap input { padding-right: 52px; }
+.pw-eye { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); width: 44px; height: 40px;
+  border: 0; background: transparent; font-size: 20px; cursor: pointer; border-radius: 8px; }
+.pw-eye:hover { background: #f1f5f9; }
