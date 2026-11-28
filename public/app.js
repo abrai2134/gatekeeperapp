@@ -566,6 +566,7 @@ function render() {
     <nav class="tabs">${tabs.map(([k, label, n]) => `<button class="tab ${S.tab === k ? 'active' : ''}" data-action="tab" data-tab="${k}">${label}${n ? `<span class="badge">${n}</span>` : ''}</button>`).join('')}</nav>
     <main>${pushBanner()}${viewHTML()}</main>`;
   if (keep) restoreForm(keep);
+  syncStaffRules();
   if (S.tab === 'reports' && !S.report.filters) runReport();
   if ((S.tab === 'users') && !S.users.length) loadUsers();
 }
@@ -612,6 +613,7 @@ function restoreForm(o) {
   const f = $('#entry-form');
   if (!f) return;
   for (const k of FIELDS) if (f.elements[k] && o[k] != null) f.elements[k].value = o[k];
+  syncStaffRules();
 }
 const CAT = {
   VISITOR: { icon: '👤', label: 'Visitor' },
@@ -644,6 +646,17 @@ function personListHTML() {
     <span class="pt"><b>${esc(p.name)}</b><small>${esc([p.company, p.phone].filter(Boolean).join(' · '))}</small></span></button>`).join('');
 }
 const FORM_CATS = ['STAFF', 'VENDOR']; // categories the guard can choose
+const STAFF_DEPTS = ['Fit', 'Fab', 'Driver', 'Contract'];
+// Driver → vehicle number becomes mandatory
+function syncStaffRules() {
+  const f = $('#entry-form');
+  if (!f || S.draft.category !== 'STAFF') return;
+  const driver = f.elements.company?.value === 'Driver';
+  const v = f.elements.vehicle_no;
+  if (v) v.required = driver;
+  const l = $('#veh-label');
+  if (l) l.textContent = driver ? 'Vehicle no. *' : 'Vehicle no.';
+}
 function newEntryHTML() {
   if (!FORM_CATS.includes(S.draft.category)) S.draft.category = 'STAFF';
   const cat = S.draft.category;
@@ -657,18 +670,16 @@ function newEntryHTML() {
     <label>Select ${isStaff ? 'staff' : 'vendor'} <span class="muted">(tap a name – details fill in automatically)</span></label>
     <input id="person-search" type="search" placeholder="🔍 Search name, mobile, ${isStaff ? 'department' : 'company'}…" value="${esc(S.draft.search)}">
     <div id="person-list" class="person-list">${personListHTML()}</div>
-    ${picked ? `<div class="banner" style="margin:10px 0 0">✔ Selected: <b>${esc(picked.name)}</b>${picked.has_photo ? ' · saved photo will be used' : ''}
+    ${picked ? `<div class="banner" style="margin:10px 0 0">✔ Selected: <b>${esc(picked.name)}</b>${picked.has_photo && !isStaff ? ' · saved photo will be used' : ''}
       <button type="button" class="btn sm" data-action="clear-person">Change</button></div>` : ''}
     <div class="two">
       <div><label>${isStaff ? 'Staff name *' : 'Vendor / person name *'}</label><input name="visitor_name" required></div>
-      <div><label>Mobile no.</label><input name="phone" type="tel" inputmode="tel"></div>
+      <div><label>Mobile no.${isStaff ? ' *' : ''}</label><input name="phone" type="tel" inputmode="numeric" maxlength="13"${isStaff ? ' required pattern="[+0-9 ]{10,13}" placeholder="10-digit mobile"' : ''}></div>
     </div>
     ${isStaff ? `
-    <div class="two">
-      <div><label>Department / designation</label><input name="company" placeholder="e.g. Production, Accounts, Driver"></div>
-      <div><label>Purpose</label><input name="purpose" value="Duty" placeholder="Duty, overtime, return from field…"></div>
-    </div>
-    <label>Vehicle no.</label><input name="vehicle_no" style="text-transform:uppercase">` : `
+    <label>Department *</label>
+    <div class="chips">${STAFF_DEPTS.map((d) => `<label class="chip"><input type="radio" name="company" value="${d}" required><span>${d}</span></label>`).join('')}</div>
+    <label id="veh-label">Vehicle no.</label><input name="vehicle_no" style="text-transform:uppercase" placeholder="Required for Driver">` : `
     <div class="two">
       <div><label>Vendor firm / company</label><input name="company" list="vendor-companies"></div>
       <div><label>Whom to meet / department</label><input name="whom_to_meet"></div>
@@ -688,7 +699,7 @@ function newEntryHTML() {
     </details>
     <label>ID proof (type / no.)</label><input name="id_proof" placeholder="Aadhaar / DL …">`}
     <datalist id="vendor-companies">${[...new Set(S.people.filter((p) => p.category === 'VENDOR' && p.active && p.company).map((p) => p.company))].map((n) => `<option value="${esc(n)}">`).join('')}</datalist>
-    <label>Photo</label>
+    <label>Photo${isStaff ? ' *' : ''}</label>
     <div class="photo-box">
       ${S.draft.photo ? `<img src="${S.draft.photo}" alt="photo"><button type="button" class="btn sm" data-action="clear-photo">Remove</button>` : ''}
       <label class="btn" style="margin:0;display:inline-block">📷 ${S.draft.photo ? 'Retake' : 'Take photo'}
@@ -713,7 +724,13 @@ async function submitEntry(form) {
   const body = { entry_type: cat === 'MATERIAL' ? 'MATERIAL' : 'PERSON', category: cat, person_id: S.draft.person_id, photo: S.draft.photo };
   for (const k of FIELDS) if (form.elements[k]) body[k] = form.elements[k].value;
   if (body.vehicle_no) body.vehicle_no = body.vehicle_no.toUpperCase();
-  if (cat === 'STAFF' && !String(body.purpose || '').trim()) body.purpose = 'Duty';
+  if (cat === 'STAFF') {
+    const digits = String(body.phone || '').replace(/\D/g, '');
+    if (digits.length < 10) { toast('Enter a valid 10-digit mobile number', 'err'); return; }
+    if (!STAFF_DEPTS.includes(body.company)) { toast('Select the department', 'err'); return; }
+    if (body.company === 'Driver' && !String(body.vehicle_no || '').trim()) { toast('Vehicle number is required for Driver', 'err'); return; }
+    if (!S.draft.photo) { toast('📷 Photo is required – tap Take photo', 'err'); return; }
+  }
   const btn = $('#send-btn'); btn.disabled = true; btn.textContent = 'Sending…';
   try {
     const e = await api('/api/entries', { body });
@@ -884,7 +901,9 @@ function peopleHTML() {
       <div><label>Mobile</label><input name="phone" type="tel"></div>
     </div>
     <div class="two">
-      <div><label>${isStaff ? 'Department / designation' : 'Vendor firm / company'}</label><input name="company"></div>
+      <div><label>${isStaff ? 'Department' : 'Vendor firm / company'}</label>${isStaff
+        ? `<select name="company"><option value="">— select —</option>${STAFF_DEPTS.map((d) => `<option>${d}</option>`).join('')}</select>`
+        : '<input name="company">'}</div>
       <div><label>Vehicle no.</label><input name="vehicle_no" style="text-transform:uppercase"></div>
     </div>
     ${isSuper() ? `<label>Unit</label><select name="unit_id"><option value="">All units</option>${S.units.map((u) => `<option value="${u.id}">${esc(u.name)}</option>`).join('')}</select>` : ''}
@@ -986,7 +1005,12 @@ document.addEventListener('click', async (ev) => {
       const p = S.people.find((x) => x.id === id);
       const name = prompt('Name', p.name); if (name == null) break;
       const phone = prompt('Mobile', p.phone || ''); if (phone == null) break;
-      const company = prompt(p.category === 'STAFF' ? 'Department / designation' : 'Vendor firm / company', p.company || ''); if (company == null) break;
+      let company = prompt(p.category === 'STAFF' ? `Department (${STAFF_DEPTS.join(' / ')})` : 'Vendor firm / company', p.company || ''); if (company == null) break;
+      if (p.category === 'STAFF') {
+        const m = STAFF_DEPTS.find((d) => d.toLowerCase() === company.trim().toLowerCase());
+        if (!m) { toast(`Department must be one of: ${STAFF_DEPTS.join(', ')}`, 'err'); break; }
+        company = m;
+      }
       const vehicle = prompt('Vehicle no.', p.vehicle_no || ''); if (vehicle == null) break;
       try { await api(`/api/people/${id}`, { method: 'PUT', body: { name, phone, company, vehicle_no: vehicle.toUpperCase() } }); await loadPeople(); render(); toast('Saved ✔', 'ok'); }
       catch (e) { toast(e.message, 'err'); }
@@ -1057,6 +1081,7 @@ document.addEventListener('input', (ev) => {
   }
 });
 document.addEventListener('change', async (ev) => {
+  if (ev.target.name === 'company' && ev.target.form?.id === 'entry-form') syncStaffRules();
   if (ev.target.id === 'photo-input' && ev.target.files[0]) {
     try { const keep = captureForm(); S.draft.photo = await resizeImage(ev.target.files[0]); render(); if (keep) restoreForm(keep); } catch { toast('Could not read photo', 'err'); }
   }

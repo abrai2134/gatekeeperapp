@@ -424,6 +424,7 @@ function broadcastEntry(event, entry) {
 }
 
 const CATEGORIES = ['VISITOR', 'STAFF', 'VENDOR', 'MATERIAL'];
+const STAFF_DEPTS = ['Fit', 'Fab', 'Driver', 'Contract'];
 db.exec("UPDATE entries SET category = 'MATERIAL' WHERE entry_type = 'MATERIAL' AND category = 'VISITOR'"); // older entries
 const CATEGORY_LABEL = { VISITOR: '👤 Visitor', STAFF: '🧑‍🔧 Staff', VENDOR: '🚚 Vendor', MATERIAL: '📦 Material' };
 
@@ -523,6 +524,13 @@ app.post('/api/entries', auth, (req, res) => {
   if (type === 'MATERIAL' && !clean(b.material_desc)) return res.status(400).json({ error: 'Material description is required' });
   let photo = null;
   if (typeof b.photo === 'string' && b.photo.startsWith('data:image/') && b.photo.length < 4_000_000) photo = b.photo;
+  if (category === 'STAFF') {
+    const digits = String(b.phone || '').replace(/\D/g, '');
+    if (digits.length < 10) return res.status(400).json({ error: 'Valid 10-digit mobile number is required for staff' });
+    if (!STAFF_DEPTS.includes(b.company)) return res.status(400).json({ error: `Department must be one of: ${STAFF_DEPTS.join(', ')}` });
+    if (b.company === 'Driver' && !clean(b.vehicle_no)) return res.status(400).json({ error: 'Vehicle number is required for Driver' });
+    if (!photo) return res.status(400).json({ error: 'Photo is required for staff' });
+  }
   let personId = null;
   if (category === 'STAFF' || category === 'VENDOR') {
     const p = findOrCreatePerson(req.user, unitId, category, b, photo);
