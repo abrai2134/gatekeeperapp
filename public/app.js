@@ -578,7 +578,7 @@ function render() {
   const keep = S.tab === 'new' ? captureForm() : null;
   app.innerHTML = `
     <header class="topbar">
-      <img class="logo" src="/icon-192.png" alt="Well Worth">
+      <img class="logo" src="/logo-white.png" alt="Well Worth">
       <div class="grow"><div class="title">Well Worth Gatekeeper<span class="conn ${S.connected ? 'on' : ''}" title="${S.connected ? 'Live' : 'Offline'}"></span></div>
         <div class="sub">${esc(S.user.name)} · ${isAdmin() ? 'Admin' : 'Gate guard'} · ${esc(unitLabel)}</div></div>
       <button data-action="logout">Logout</button>
