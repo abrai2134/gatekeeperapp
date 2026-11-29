@@ -132,8 +132,8 @@ server.listen(0, async () => {
 
     // ---- staff & vendors: names are saved automatically and reused
     const PH = 'data:image/png;base64,iVBORw0KGgo=';
-    const staffBase = { entry_type: 'PERSON', category: 'STAFF', visitor_name: 'Suresh Kumar', phone: '9820012345', company: 'Fit', photo: PH };
-    for (const [bad, msg] of [[{ phone: '98200' }, 'mobile'], [{ company: 'Production' }, 'Department'], [{ photo: null }, 'Photo'], [{ company: 'Driver' }, 'Vehicle']]) {
+    const staffBase = { entry_type: 'PERSON', category: 'STAFF', visitor_name: 'Suresh Kumar', phone: '9820012345', company: 'Fit', photo: PH, purpose: 'Duty' };
+    for (const [bad, msg] of [[{ purpose: ' ' }, 'Purpose'], [{ phone: '98200' }, 'mobile'], [{ company: 'Production' }, 'Department'], [{ photo: null }, 'Photo'], [{ company: 'Driver' }, 'Vehicle']]) {
       const r = await call(g1, 'POST', '/api/entries', { ...staffBase, ...bad });
       assert.equal(r.status, 400); assert.match(r.data.error, new RegExp(msg));
     }
@@ -160,7 +160,7 @@ server.listen(0, async () => {
 
     // ---- unit admin without approval access: informed only, cannot decide
     const watch = (await call(null, 'POST', '/api/login', { username: 'watch1', password: 'secret1' })).data.token;
-    const wq = (await call(g1, 'POST', '/api/entries', { entry_type: 'PERSON', category: 'VENDOR', visitor_name: 'Watcher test' })).data;
+    const wq = (await call(g1, 'POST', '/api/entries', { entry_type: 'PERSON', category: 'VENDOR', visitor_name: 'Watcher test', purpose: 'Lift service' })).data;
     const denied = await call(watch, 'POST', `/api/entries/${wq.id}/decision`, { decision: 'APPROVED' });
     assert.equal(denied.status, 403); assert.match(denied.data.error, /Can approve/);
     assert.equal((await call(watch, 'GET', '/api/entries?status=PENDING')).data.some((x) => x.id === wq.id), true, 'watcher sees it');

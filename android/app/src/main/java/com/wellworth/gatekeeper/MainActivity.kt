@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.MediaStore
+import android.speech.RecognizerIntent
 import android.provider.Settings
 import android.webkit.JavascriptInterface
 import android.webkit.ValueCallback
@@ -38,12 +39,14 @@ class MainActivity : Activity() {
 
         private const val REQ_FILE = 11
         private const val REQ_NOTIF = 12
+        private const val REQ_VOICE = 13
     }
 
     private lateinit var web: WebView
     private var fileCallback: ValueCallback<Array<Uri>>? = null
     private var cameraUri: Uri? = null
     private var cameraFile: File? = null
+    private var voiceField: String? = null
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -154,6 +157,15 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_VOICE) {
+            val field = voiceField ?: return
+            voiceField = null
+            val text = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+            // text is null when the guard cancelled – the web page just stops "Listening…"
+            val js = if (resultCode == RESULT_OK && text != null) JSONObject.quote(text) else "null"
+            web.evaluateJavascript("window.gkVoiceResult && window.gkVoiceResult(${JSONObject.quote(field)}, $js)", null)
+            return
+        }
         if (requestCode != REQ_FILE) return
         var result: Array<Uri>? = null
         if (resultCode == RESULT_OK) {
@@ -252,5 +264,23 @@ class MainActivity : Activity() {
 
         @JavascriptInterface fun openSetting(name: String) = runOnUiThread { this@MainActivity.openSetting(name) }
         @JavascriptInterface fun retryRegister() = Push.setup(applicationContext)
+
+        /** Voice typing with the phone's speech recognition (Google voice input). */
+        @JavascriptInterface
+        fun startVoice(field: String, lang: String) = runOnUiThread {
+            voiceField = field
+            val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang)
+                .putExtra(RecognizerIntent.EXTRA_PROMPT, "बोलिए / Speak now")
+            try {
+                @Suppress("DEPRECATION")
+                startActivityForResult(i, REQ_VOICE)
+            } catch (e: Exception) {
+                voiceField = null
+                web.evaluateJavascript("window.gkVoiceResult && window.gkVoiceResult(${JSONObject.quote(field)}, null, " +
+                    "${JSONObject.quote("Voice typing is not available – install or update the Google app")})", null)
+            }
+        }
     }
 }

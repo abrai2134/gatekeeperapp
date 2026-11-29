@@ -666,6 +666,51 @@ function personListHTML() {
     <span class="pt"><b>${esc(p.name)}</b><small>${esc([p.company, p.phone].filter(Boolean).join(' · '))}</small></span></button>`).join('');
 }
 const FORM_CATS = ['STAFF', 'VENDOR']; // categories the guard can choose
+
+// ---- voice typing (for guards who find typing hard)
+const VOICE_LANGS = [['hi-IN', 'हिंदी'], ['en-IN', 'English'], ['mr-IN', 'मराठी'], ['gu-IN', 'ગુજરાતી']];
+function voiceLang() { try { return localStorage.getItem('gk_voice_lang') || 'hi-IN'; } catch { return 'hi-IN'; } }
+function voiceField(name, label, placeholder, required) {
+  return `<div class="voice-head"><label>${label}</label>
+      <select class="voice-lang" data-action="voice-lang" aria-label="Voice language">${VOICE_LANGS.map(([v, t]) => `<option value="${v}" ${voiceLang() === v ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
+    <div class="voice-box">
+      <textarea name="${name}" rows="2" placeholder="${placeholder}"${required ? ' required' : ''}></textarea>
+      <button type="button" class="mic" data-action="voice" data-field="${name}" aria-label="Speak">🎤<span>Speak</span></button>
+    </div>`;
+}
+let voiceRec = null;
+function setListening(field, on) {
+  document.querySelectorAll('.mic').forEach((b) => b.classList.toggle('listening', on && b.dataset.field === field));
+  document.querySelectorAll('.mic span').forEach((s) => { s.textContent = s.parentElement.classList.contains('listening') ? 'Listening…' : 'Speak'; });
+}
+// called with recognised text (from the browser or from the Android app)
+window.gkVoiceResult = (field, text, error) => {
+  setListening(field, false);
+  if (error) { toast(error, 'err'); return; }
+  const el = $(`#entry-form [name="${field}"]`);
+  if (!el || !text) return;
+  el.value = (el.value.trim() ? el.value.trim() + ' ' : '') + text.trim();
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+  toast('✔ ' + text.trim(), 'ok');
+};
+function startVoice(field) {
+  const lang = voiceLang();
+  if (voiceRec) { try { voiceRec.stop(); } catch { /* ignore */ } voiceRec = null; setListening(field, false); return; }
+  if (Native && typeof Native.startVoice === 'function') { setListening(field, true); Native.startVoice(field, lang); return; }
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) {
+    toast(Native ? 'Please update the Gatekeeper app for voice typing (or use the 🎤 on your keyboard)' : 'Voice typing not supported here – use Chrome, or the 🎤 on your keyboard', 'err');
+    return;
+  }
+  const r = new SR();
+  r.lang = lang; r.interimResults = false; r.maxAlternatives = 1;
+  r.onresult = (ev) => window.gkVoiceResult(field, ev.results[0][0].transcript);
+  r.onerror = (ev) => window.gkVoiceResult(field, null, ev.error === 'not-allowed' ? 'Microphone permission is blocked – allow it in browser settings' : ev.error === 'no-speech' ? 'Did not hear anything – tap 🎤 and speak again' : 'Voice typing failed – try again');
+  r.onend = () => { voiceRec = null; setListening(field, false); };
+  voiceRec = r;
+  setListening(field, true);
+  try { r.start(); } catch { voiceRec = null; setListening(field, false); }
+}
 const STAFF_DEPTS = ['Fit', 'Fab', 'Driver', 'Contract'];
 // Driver → vehicle number becomes mandatory
 function syncStaffRules() {
@@ -699,19 +744,20 @@ function newEntryHTML() {
     ${isStaff ? `
     <label>Department *</label>
     <div class="chips">${STAFF_DEPTS.map((d) => `<label class="chip"><input type="radio" name="company" value="${d}" required><span>${d}</span></label>`).join('')}</div>
-    <label id="veh-label">Vehicle no.</label><input name="vehicle_no" style="text-transform:uppercase" placeholder="Required for Driver">` : `
+    <label id="veh-label">Vehicle no.</label><input name="vehicle_no" style="text-transform:uppercase" placeholder="Required for Driver">
+    ${voiceField('purpose', 'Purpose of visit *', 'e.g. Duty, overtime, return from site, bank work…', true)}` : `
     <div class="two">
       <div><label>Vendor firm / company</label><input name="company" list="vendor-companies"></div>
       <div><label>Whom to meet / department</label><input name="whom_to_meet"></div>
     </div>
-    <label>Purpose</label><input name="purpose" placeholder="Service, repair, delivery, collection…">
+    ${voiceField('purpose', 'Purpose of visit *', 'e.g. Machine service, repair, delivery, payment collection…', true)}
     <div class="two">
       <div><label>No. of persons</label><input name="persons_count" type="number" min="1" value="1"></div>
       <div><label>Vehicle no.</label><input name="vehicle_no" style="text-transform:uppercase"></div>
     </div>
     <details class="mat" ${S.draft.matOpen ? 'open' : ''}>
       <summary>📦 Material with vendor (optional)</summary>
-      <label>Material description</label><textarea name="material_desc" placeholder="e.g. Steel pipes 2 inch, compressor spares…"></textarea>
+      ${voiceField('material_desc', 'Material description', 'e.g. Steel pipes 2 inch, compressor spares…', false)}
       <div class="two">
         <div><label>Quantity</label><input name="material_qty" placeholder="e.g. 20 nos / 2 boxes"></div>
         <div><label>Challan / invoice no.</label><input name="challan_no"></div>
@@ -751,6 +797,7 @@ async function submitEntry(form) {
     if (body.company === 'Driver' && !String(body.vehicle_no || '').trim()) { toast('Vehicle number is required for Driver', 'err'); return; }
     if (!S.draft.photo) { toast('📷 Photo is required – tap Take photo', 'err'); return; }
   }
+  if (!String(body.purpose || '').trim()) { toast('Enter the purpose of visit – tap 🎤 Speak to say it', 'err'); return; }
   const btn = $('#send-btn'); btn.disabled = true; btn.textContent = 'Sending…';
   try {
     const e = await api('/api/entries', { body });
@@ -1024,6 +1071,7 @@ document.addEventListener('click', async (ev) => {
     case 'clear-photo': S.draft.photo = null; render(); break;
     case 'enable-push': enablePush(); break;
     case 'test-push': testPush(el); break;
+    case 'voice': startVoice(el.dataset.field); break;
     case 'people-cat': S.peopleFilter.category = el.dataset.cat; render(); break;
     case 'edit-person': {
       const p = S.people.find((x) => x.id === id);
@@ -1113,6 +1161,11 @@ document.addEventListener('input', (ev) => {
   }
 });
 document.addEventListener('change', async (ev) => {
+  if (ev.target.dataset?.action === 'voice-lang') {
+    try { localStorage.setItem('gk_voice_lang', ev.target.value); } catch { /* ignore */ }
+    document.querySelectorAll('.voice-lang').forEach((s) => { s.value = ev.target.value; });
+    return;
+  }
   if (ev.target.name === 'company' && ev.target.form?.id === 'entry-form') syncStaffRules();
   if (ev.target.id === 'photo-input' && ev.target.files[0]) {
     try { const keep = captureForm(); S.draft.photo = await resizeImage(ev.target.files[0]); render(); if (keep) restoreForm(keep); } catch { toast('Could not read photo', 'err'); }

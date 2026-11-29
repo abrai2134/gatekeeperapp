@@ -547,6 +547,9 @@ app.post('/api/entries', auth, (req, res) => {
   if (type === 'MATERIAL' && !clean(b.material_desc)) return res.status(400).json({ error: 'Material description is required' });
   let photo = null;
   if (typeof b.photo === 'string' && b.photo.startsWith('data:image/') && b.photo.length < 4_000_000) photo = b.photo;
+  if ((category === 'STAFF' || category === 'VENDOR') && !clean(b.purpose)) {
+    return res.status(400).json({ error: 'Purpose of visit is required' });
+  }
   if (category === 'STAFF') {
     const digits = String(b.phone || '').replace(/\D/g, '');
     if (digits.length < 10) return res.status(400).json({ error: 'Valid 10-digit mobile number is required for staff' });

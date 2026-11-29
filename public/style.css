@@ -167,3 +167,14 @@ details.mat summary { cursor: pointer; font-weight: 600; color: #334155; }
 .chip span { display: block; text-align: center; padding: 12px 4px; border: 2px solid var(--line); border-radius: 12px; background: #fff; font-weight: 700; font-size: 15px; color: var(--text); }
 .chip input:checked + span { border-color: var(--brand); background: #fef2f2; color: var(--brand-d); }
 .chip input:focus-visible + span { outline: 2px solid #fca5a5; }
+
+/* voice typing */
+.voice-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 8px; }
+.voice-head label { flex: 1; }
+.voice-lang { width: auto; padding: 4px 8px; font-size: 13px; border-radius: 8px; margin-bottom: 4px; }
+.voice-box { display: flex; gap: 8px; align-items: stretch; }
+.voice-box textarea { flex: 1; min-height: 64px; }
+.mic { flex: 0 0 84px; border: 0; border-radius: 12px; background: var(--brand); color: #fff; font-size: 26px; cursor: pointer;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; }
+.mic span { font-size: 12px; font-weight: 700; }
+.mic.listening { background: var(--green); animation: pulse 1s infinite; }
