@@ -668,6 +668,10 @@ function peopleMatches(cat, q) {
     .sort((a, b) => (b.last_seen_at || '').localeCompare(a.last_seen_at || '') || a.name.localeCompare(b.name))
     .slice(0, 60);
 }
+const personPhotoUrl = (p) => `/api/people/${p.id}/photo?t=${encodeURIComponent(S.token)}&v=${encodeURIComponent(p.photo_at || '')}`;
+// button that takes a new photo and replaces the saved photo of a staff member / vendor
+const changePhotoBtn = (p, label) => `<label class="btn sm" style="margin:0;display:inline-block">📷 ${label}
+  <input type="file" accept="image/*" capture="environment" class="hidden person-photo-input" data-id="${p.id}"></label>`;
 function personListHTML() {
   const cat = S.draft.category;
   const list = peopleMatches(cat, S.draft.search);
@@ -675,7 +679,7 @@ function personListHTML() {
     return `<div class="muted small" style="padding:8px 2px">${S.draft.search ? 'No match – fill the form below; the name will be saved automatically.' : `No ${CAT[cat].label.toLowerCase()} saved yet – fill the form below; the name will be saved for next time.`}</div>`;
   }
   return list.map((p) => `<button type="button" class="person ${S.draft.person_id === p.id ? 'on' : ''}" data-action="pick-person" data-id="${p.id}">
-    ${p.has_photo ? `<img src="/api/people/${p.id}/photo?t=${encodeURIComponent(S.token)}" alt="">` : `<span class="pi">${CAT[cat].icon}</span>`}
+    ${p.has_photo ? `<img src="${personPhotoUrl(p)}" alt="">` : `<span class="pi">${CAT[cat].icon}</span>`}
     <span class="pt"><b>${esc(p.name)}</b><small>${esc([p.company, p.phone].filter(Boolean).join(' · '))}</small></span></button>`).join('');
 }
 const FORM_CATS = ['STAFF', 'VENDOR']; // categories the guard can choose
@@ -748,8 +752,12 @@ function newEntryHTML() {
     <label>Select ${isStaff ? 'staff' : 'vendor'} <span class="muted">(tap a name – details fill in automatically)</span></label>
     <input id="person-search" type="search" placeholder="🔍 Search name, mobile, ${isStaff ? 'department' : 'company'}…" value="${esc(S.draft.search)}">
     <div id="person-list" class="person-list">${personListHTML()}</div>
-    ${picked ? `<div class="banner" style="margin:10px 0 0">✔ Selected: <b>${esc(picked.name)}</b>${picked.has_photo && !isStaff ? ' · saved photo will be used' : ''}
-      <button type="button" class="btn sm" data-action="clear-person">Change</button></div>` : ''}
+    ${picked ? `<div class="banner picked" style="margin:10px 0 0">
+      ${picked.has_photo ? `<img src="${personPhotoUrl(picked)}" alt="" class="picked-ph">` : '<span class="picked-ph pi">👤</span>'}
+      <span class="grow">✔ Selected: <b>${esc(picked.name)}</b>${picked.has_photo && !isStaff ? '<br><span class="small">saved photo will be used</span>' : ''}<br>
+        <span class="small muted">Wrong saved photo? Tap 📷 to correct it.</span></span>
+      ${changePhotoBtn(picked, picked.has_photo ? 'Change saved photo' : 'Add saved photo')}
+      <button type="button" class="btn sm" data-action="clear-person">Change person</button></div>` : ''}
     <div class="two">
       <div><label>${isStaff ? 'Staff name *' : 'Vendor / person name *'}</label><input name="visitor_name" required></div>
       <div><label>Mobile no.${isStaff ? ' *' : ''}</label><input name="phone" type="tel" inputmode="numeric" maxlength="13"${isStaff ? ' required pattern="[+0-9 ]{10,13}" placeholder="10-digit mobile"' : ''}></div>
@@ -997,8 +1005,10 @@ function peopleHTML() {
     <button class="btn primary" style="margin-top:12px">Save</button>
   </form>
   <input id="people-search" type="search" placeholder="🔍 Search" value="${esc(f.q)}" style="margin-bottom:10px">
-  ${rows.length ? `<div class="table-wrap"><table><thead><tr><th>Name</th><th>Mobile</th><th>${isStaff ? 'Department' : 'Company'}</th><th>Vehicle</th>${isSuper() ? '<th>Unit</th>' : ''}<th>Visits</th><th>Last seen</th><th></th></tr></thead><tbody>
-    ${rows.map((p) => `<tr style="${p.active ? '' : 'opacity:.5'}"><td><b>${esc(p.name)}</b></td><td>${esc(p.phone)}</td><td>${esc(p.company)}</td><td>${esc(p.vehicle_no)}</td>
+  ${rows.length ? `<div class="table-wrap"><table><thead><tr><th>Photo</th><th>Name</th><th>Mobile</th><th>${isStaff ? 'Department' : 'Company'}</th><th>Vehicle</th>${isSuper() ? '<th>Unit</th>' : ''}<th>Visits</th><th>Last seen</th><th></th></tr></thead><tbody>
+    ${rows.map((p) => `<tr style="${p.active ? '' : 'opacity:.5'}">
+      <td><div class="row" style="flex-wrap:nowrap;gap:6px">${p.has_photo ? `<img src="${personPhotoUrl(p)}" alt="" class="tbl-ph">` : '<span class="tbl-ph pi">👤</span>'}${changePhotoBtn(p, 'Change')}</div></td>
+      <td><b>${esc(p.name)}</b></td><td>${esc(p.phone)}</td><td>${esc(p.company)}</td><td>${esc(p.vehicle_no)}</td>
       ${isSuper() ? `<td>${esc(p.unit_name || 'All units')}</td>` : ''}<td>${p.visits}</td><td>${p.last_seen_at ? fmtFull(p.last_seen_at) : '—'}</td>
       <td class="row" style="flex-wrap:nowrap"><button class="btn sm" data-action="edit-person" data-id="${p.id}">Edit</button>
       <button class="btn sm" data-action="toggle-person" data-id="${p.id}">${p.active ? 'Remove' : 'Restore'}</button></td></tr>`).join('')}
@@ -1178,6 +1188,18 @@ document.addEventListener('input', (ev) => {
   }
 });
 document.addEventListener('change', async (ev) => {
+  if (ev.target.classList?.contains('person-photo-input') && ev.target.files[0]) {
+    const id = Number(ev.target.dataset.id);
+    const p = S.people.find((x) => x.id === id);
+    try {
+      const photo = await resizeImage(ev.target.files[0]);
+      await api(`/api/people/${id}/photo`, { body: { photo } });
+      await loadPeople();
+      render();
+      toast(`✔ Saved photo of ${p ? p.name : 'this person'} corrected`, 'ok');
+    } catch (e) { toast(e.message || 'Could not save photo', 'err'); }
+    return;
+  }
   if (ev.target.dataset?.action === 'unit-sound') {
     const id = Number(ev.target.dataset.id), snd = Number(ev.target.value);
     try {

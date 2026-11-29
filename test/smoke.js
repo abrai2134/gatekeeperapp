@@ -148,6 +148,15 @@ server.listen(0, async () => {
     assert.equal(st2.has_photo, 1);
     assert.equal((await call(g1, 'GET', '/api/people')).data.find((x) => x.name === 'Suresh Kumar').visits, 2);
     assert.equal((await call(g2, 'GET', '/api/people')).data.length, 0, 'unit 2 does not see unit 1 staff');
+    // guard corrects the saved photo of a staff member
+    const before = (await call(g1, 'GET', '/api/people')).data.find((x) => x.name === 'Suresh Kumar');
+    const NEWPH = 'data:image/jpeg;base64,/9j/NEWPHOTO=';
+    assert.equal((await call(g1, 'POST', `/api/people/${before.id}/photo`, { photo: 'nope' })).status, 400);
+    assert.equal((await call(g2, 'POST', `/api/people/${before.id}/photo`, { photo: NEWPH })).status, 404, 'other unit guard cannot');
+    const after = (await call(g1, 'POST', `/api/people/${before.id}/photo`, { photo: NEWPH })).data;
+    assert.notEqual(after.photo_at, before.photo_at, 'photo version changes');
+    const img = await fetch(`${base}/api/people/${before.id}/photo?t=${g1}`);
+    assert.equal(img.headers.get('content-type'), 'image/jpeg');
     const drv = (await call(admin, 'GET', '/api/entries?category=STAFF')).data.find((x) => x.visitor_name === 'Ravi Driver');
     await call(admin, 'POST', `/api/entries/${drv.id}/decision`, { decision: 'REJECTED' });
     const v = (await call(admin, 'POST', '/api/people', { category: 'VENDOR', name: 'ABC Electricals', phone: '777', unit_id: '' })).data;

@@ -178,3 +178,8 @@ details.mat summary { cursor: pointer; font-weight: 600; color: #334155; }
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; }
 .mic span { font-size: 12px; font-weight: 700; }
 .mic.listening { background: var(--green); animation: pulse 1s infinite; }
+
+/* saved photo correction */
+.banner.picked { align-items: center; }
+.picked-ph { width: 56px; height: 56px; border-radius: 50%; object-fit: cover; flex: 0 0 56px; background: #e2e8f0; display: flex; align-items: center; justify-content: center; font-size: 26px; }
+.tbl-ph { width: 40px; height: 40px; border-radius: 50%; object-fit: cover; flex: 0 0 40px; background: #e2e8f0; display: inline-flex; align-items: center; justify-content: center; }

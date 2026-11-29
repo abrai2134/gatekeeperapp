@@ -112,6 +112,9 @@ for (const [col, def] of [['reminder_count', 'INTEGER NOT NULL DEFAULT 0'], ['la
   ['category', "TEXT NOT NULL DEFAULT 'VISITOR'"], ['person_id', 'INTEGER']]) {
   if (!db.prepare('PRAGMA table_info(entries)').all().some((c) => c.name === col)) db.exec(`ALTER TABLE entries ADD COLUMN ${col} ${def}`);
 }
+if (!db.prepare('PRAGMA table_info(people)').all().some((c) => c.name === 'photo_at')) {
+  db.exec('ALTER TABLE people ADD COLUMN photo_at TEXT'); // changes when the saved photo changes (refreshes the picture)
+}
 if (!db.prepare('PRAGMA table_info(units)').all().some((c) => c.name === 'sound')) {
   db.exec('ALTER TABLE units ADD COLUMN sound INTEGER NOT NULL DEFAULT 0'); // 0 = automatic (different per unit)
 }
@@ -464,7 +467,7 @@ db.exec("UPDATE entries SET category = 'MATERIAL' WHERE entry_type = 'MATERIAL' 
 const CATEGORY_LABEL = { VISITOR: '👤 Visitor', STAFF: '🧑‍🔧 Staff', VENDOR: '🚚 Vendor', MATERIAL: '📦 Material' };
 
 // ---- saved staff & vendors (names come automatically in the entry form)
-const PEOPLE_COLS = 'p.id, p.category, p.unit_id, un.name AS unit_name, p.name, p.phone, p.company, p.vehicle_no, p.id_proof, (p.photo IS NOT NULL) AS has_photo, p.active, p.visits, p.last_seen_at, p.created_at';
+const PEOPLE_COLS = 'p.id, p.category, p.unit_id, un.name AS unit_name, p.name, p.phone, p.company, p.vehicle_no, p.id_proof, (p.photo IS NOT NULL) AS has_photo, p.photo_at, p.active, p.visits, p.last_seen_at, p.created_at';
 function peopleScope(user) {
   const s = scopeUnit(user);
   return s == null ? { sql: '', args: [] } : { sql: 'AND (p.unit_id IS NULL OR p.unit_id = ?)', args: [s] };
@@ -481,16 +484,16 @@ function findOrCreatePerson(user, unitId, category, b, photo) {
                     ORDER BY active DESC, id LIMIT 1`).get(category, name, unitId);
   }
   if (!p) {
-    const r = db.prepare(`INSERT INTO people(category, unit_id, name, phone, company, vehicle_no, id_proof, photo, created_by)
-                          VALUES (?,?,?,?,?,?,?,?,?)`)
-      .run(category, unitId, name, clean(b.phone, 20), clean(b.company, 100), clean(b.vehicle_no, 30), clean(b.id_proof, 100), photo, user.id);
+    const r = db.prepare(`INSERT INTO people(category, unit_id, name, phone, company, vehicle_no, id_proof, photo, created_by, photo_at)
+                          VALUES (?,?,?,?,?,?,?,?,?,?)`)
+      .run(category, unitId, name, clean(b.phone, 20), clean(b.company, 100), clean(b.vehicle_no, 30), clean(b.id_proof, 100), photo, user.id, photo ? now() : null);
     p = db.prepare('SELECT * FROM people WHERE id = ?').get(r.lastInsertRowid);
   } else {
     // fill in details that were missing before, keep the list up to date
     db.prepare(`UPDATE people SET active = 1, visits = visits + 1, last_seen_at = ?,
                   phone = COALESCE(?, phone), company = COALESCE(?, company), vehicle_no = COALESCE(?, vehicle_no),
-                  id_proof = COALESCE(id_proof, ?), photo = COALESCE(?, photo) WHERE id = ?`)
-      .run(now(), clean(b.phone, 20), clean(b.company, 100), clean(b.vehicle_no, 30), clean(b.id_proof, 100), photo, p.id);
+                  id_proof = COALESCE(id_proof, ?), photo = COALESCE(?, photo), photo_at = CASE WHEN ? IS NOT NULL THEN ? ELSE photo_at END WHERE id = ?`)
+      .run(now(), clean(b.phone, 20), clean(b.company, 100), clean(b.vehicle_no, 30), clean(b.id_proof, 100), photo, photo, now(), p.id);
     p = db.prepare('SELECT * FROM people WHERE id = ?').get(p.id);
     return p;
   }
@@ -514,6 +517,17 @@ app.get('/api/people/:id/photo', auth, (req, res) => {
   const m = /^data:(image\/[a-z+]+);base64,(.*)$/s.exec(p.photo);
   if (!m) return res.status(404).end();
   res.set('Content-Type', m[1]).set('Cache-Control', 'private, max-age=3600').send(Buffer.from(m[2], 'base64'));
+});
+// correct the saved photo of a staff member / vendor (guards of that unit and admins)
+app.post('/api/people/:id/photo', auth, (req, res) => {
+  const p = db.prepare('SELECT * FROM people WHERE id = ?').get(req.params.id);
+  if (!p || (p.unit_id != null && !canAccessUnit(req.user, p.unit_id))) return res.status(404).json({ error: 'Not found' });
+  const photo = req.body?.photo;
+  if (typeof photo !== 'string' || !photo.startsWith('data:image/') || photo.length > 4_000_000) {
+    return res.status(400).json({ error: 'Take a photo first' });
+  }
+  db.prepare('UPDATE people SET photo = ?, photo_at = ? WHERE id = ?').run(photo, now(), p.id);
+  res.json(db.prepare(`SELECT ${PEOPLE_COLS} FROM people p LEFT JOIN units un ON un.id = p.unit_id WHERE p.id = ?`).get(p.id));
 });
 app.post('/api/people', auth, requireRole('admin'), (req, res) => {
   const b = req.body || {};
