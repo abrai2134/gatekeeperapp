@@ -65,7 +65,9 @@ server.listen(0, async () => {
 
     const u2 = (await call(admin, 'POST', '/api/units', { name: 'Unit 2', code: 'U2' })).data;
     assert.equal((await call(admin, 'POST', '/api/users', { username: 'guard2', name: 'G2', password: 'secret2', role: 'guard', unit_id: u2.id })).status, 200);
-    assert.equal((await call(admin, 'POST', '/api/users', { username: 'admin2', name: 'Unit2 Admin', password: 'secret2', role: 'admin', unit_id: u2.id })).status, 200);
+    assert.equal((await call(admin, 'POST', '/api/users', { username: 'admin2', name: 'Unit2 Admin', password: 'secret2', role: 'admin', unit_id: u2.id, can_approve: '1' })).status, 200);
+    const w1 = (await call(admin, 'POST', '/api/users', { username: 'watch1', name: 'Unit1 Admin', password: 'secret1', role: 'admin', unit_id: 1 })).data;
+    assert.equal(w1.can_approve, false, 'unit admin cannot approve by default');
     const g2 = (await call(null, 'POST', '/api/login', { username: 'guard2', password: 'secret2' })).data.token;
     const a2 = (await call(null, 'POST', '/api/login', { username: 'admin2', password: 'secret2' })).data.token;
     assert.equal((await call(g1, 'POST', '/api/units', { name: 'x' })).status, 403, 'guard cannot add units');
@@ -156,11 +158,23 @@ server.listen(0, async () => {
     assert.equal((await call(admin, 'GET', '/api/entries?category=STAFF')).data.length, 3);
     for (const id of [st1.id, st2.id]) await call(admin, 'POST', `/api/entries/${id}/decision`, { decision: 'REJECTED' });
 
+    // ---- unit admin without approval access: informed only, cannot decide
+    const watch = (await call(null, 'POST', '/api/login', { username: 'watch1', password: 'secret1' })).data.token;
+    const wq = (await call(g1, 'POST', '/api/entries', { entry_type: 'PERSON', category: 'VENDOR', visitor_name: 'Watcher test' })).data;
+    const denied = await call(watch, 'POST', `/api/entries/${wq.id}/decision`, { decision: 'APPROVED' });
+    assert.equal(denied.status, 403); assert.match(denied.data.error, /Can approve/);
+    assert.equal((await call(watch, 'GET', '/api/entries?status=PENDING')).data.some((x) => x.id === wq.id), true, 'watcher sees it');
+    await call(admin, 'PUT', `/api/users/${w1.id}`, { can_approve: true });
+    assert.equal((await call(watch, 'POST', `/api/entries/${wq.id}/decision`, { decision: 'APPROVED' })).status, 200, 'approval access given');
+    await call(admin, 'PUT', `/api/users/${w1.id}`, { can_approve: false });
+    await call(g1, 'POST', `/api/entries/${wq.id}/exit`, {});
+
     // ---- Android app (FCM) alerts
     assert.deepEqual((await call(null, 'GET', '/api/android/config')).data, { appId: '1:123:android:abc', apiKey: 'KEY', projectId: 'demo', senderId: '123' });
     await call(admin, 'POST', '/api/push/fcm', { token: 'admin-phone' });
     await call(admin, 'POST', '/api/push/fcm', { token: 'dead-token' });
     await call(g1, 'POST', '/api/push/fcm', { token: 'guard-phone' });
+    await call(watch, 'POST', '/api/push/fcm', { token: 'unit-admin-phone' });
     const fe = (await call(g1, 'POST', '/api/entries', { entry_type: 'PERSON', visitor_name: 'Android test' })).data;
     await new Promise((r) => setTimeout(r, 300));
     const toAdmin = fcmSent.find((m) => m.token === 'admin-phone' && m.data.kind === 'request');
@@ -172,13 +186,22 @@ server.listen(0, async () => {
     await new Promise((r) => setTimeout(r, 300));
     assert.ok(fcmSent.find((m) => m.token === 'guard-phone' && m.data.kind === 'approved' && m.data.entryId === String(fe.id)), 'guard phone got approval');
     assert.ok(fcmSent.find((m) => m.token === 'admin-phone' && m.data.kind === 'closed'), 'admin alert closed');
+    assert.ok(fcmSent.find((m) => m.token === 'unit-admin-phone' && m.data.kind === 'info' && m.data.entryId === String(fe.id)), 'unit admin informed of IN request');
+    assert.ok(!fcmSent.find((m) => m.token === 'unit-admin-phone' && m.data.kind === 'request'), 'unit admin without access gets no approve alert');
+    await call(g1, 'POST', `/api/entries/${fe.id}/exit`, {});
+    await new Promise((r) => setTimeout(r, 300));
+    for (const tok of ['admin-phone', 'unit-admin-phone']) {
+      const out = fcmSent.find((m) => m.token === tok && m.data.kind === 'info' && m.data.title.startsWith('🚪 OUT'));
+      assert.ok(out, `${tok} got OUT notice`); assert.match(out.data.body, /Android test .* went out/);
+    }
+    assert.ok(!fcmSent.find((m) => m.token === 'guard-phone' && m.data.kind === 'info'), 'guards do not get OUT notices');
     { const t = (await call(g1, 'POST', '/api/push/test', {})).data;
       assert.deepEqual([t.devices, t.delivered, t.android.serverReady, t.android.appConfig], [1, 1, true, true]); }
     await call(g1, 'POST', '/api/push/fcm/remove', { token: 'guard-phone' });
     assert.equal((await call(g1, 'GET', '/api/push/status')).data.android, 0);
 
     const stats = (await call(admin, 'GET', '/api/stats')).data;
-    assert.deepEqual([stats.pending, stats.inside, stats.today, stats.rejected], [0, 1, 7, 5]);
+    assert.deepEqual([stats.pending, stats.inside, stats.today, stats.rejected], [0, 0, 8, 5]);
     console.log('✔ all smoke tests passed');
   } catch (e) {
     console.error('✖', e); process.exitCode = 1;

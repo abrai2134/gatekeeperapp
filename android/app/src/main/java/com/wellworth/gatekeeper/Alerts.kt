@@ -40,6 +40,7 @@ object Alerts {
     const val CH_REQUEST = "gate_requests_v2"
     const val CH_APPROVED = "gate_approved_v2"
     const val CH_REJECTED = "gate_rejected_v2"
+    const val CH_INFO = "gate_info_v1"
     const val TEST_ID = 999_999
 
     fun soundUri(ctx: Context, raw: Int): Uri = Uri.parse("android.resource://${ctx.packageName}/$raw")
@@ -65,6 +66,13 @@ object Alerts {
                 R.raw.gate_alarm, longArrayOf(0, 700, 300, 700, 300, 700)),
             channel(CH_APPROVED, "Approved alerts", "Full-screen green alert when the admin approves", R.raw.gate_ok, longArrayOf(0, 300, 150, 300)),
             channel(CH_REJECTED, "Rejected alerts", "Full-screen red alert when the admin rejects", R.raw.gate_no, longArrayOf(0, 800, 300, 800, 300, 800)),
+            // small pop-up (not full-screen) for IN / OUT updates to admins
+            NotificationChannel(CH_INFO, "IN / OUT updates", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "Small pop-up when someone is marked OUT or a request is waiting at your unit"
+                enableVibration(true)
+                vibrationPattern = longArrayOf(0, 200)
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            },
         ))
     }
 
@@ -81,6 +89,7 @@ object Alerts {
             AlertActivity.closeIfShowing(id, payload["by"])
             return
         }
+        if (kind == "info") { showInfo(ctx, payload); return }
         if (MainActivity.isInForeground && kind != "test") {
             // app is open on screen: the app itself shows the big popup; we add the sound
             playOnce(ctx, when (kind) { "approved" -> R.raw.gate_ok; "rejected" -> R.raw.gate_no; else -> R.raw.gate_alarm })
@@ -97,7 +106,7 @@ object Alerts {
             ctx, id, alertIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val b = Notification.Builder(ctx, when (kind) { "approved" -> CH_APPROVED; "rejected" -> CH_REJECTED; else -> CH_REQUEST })
-            .setSmallIcon(R.drawable.ic_stat_gate)
+            .setSmallIcon(R.drawable.ic_stat_logo)
             .setColor(if (kind == "rejected") 0xFFDC2626.toInt() else if (kind == "approved") 0xFF16A34A.toInt() else 0xFFC8102E.toInt())
             .setContentTitle(payload["title"] ?: "Well Worth Gatekeeper")
             .setContentText(payload["body"] ?: "")
@@ -125,6 +134,33 @@ object Alerts {
         }
     }
 
+    /** Small heads-up notification (e.g. "🚪 OUT – Unit 1: Suresh went out"). Tapping opens the app. */
+    private fun showInfo(ctx: Context, payload: Map<String, String>) {
+        if (MainActivity.isInForeground) { MainActivity.nudge(); return } // the open app shows its own notice
+        val entryId = payload["entryId"]?.toIntOrNull() ?: 0
+        val open = PendingIntent.getActivity(
+            ctx, 3_000_000 + entryId,
+            Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP).putExtra("entryId", entryId),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val n = Notification.Builder(ctx, CH_INFO)
+            .setSmallIcon(R.drawable.ic_stat_logo)
+            .setColor(0xFFC8102E.toInt())
+            .setContentTitle(payload["title"] ?: "Well Worth Gatekeeper")
+            .setContentText(payload["body"] ?: "")
+            .setStyle(Notification.BigTextStyle().bigText(payload["body"] ?: ""))
+            .setCategory(Notification.CATEGORY_STATUS)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .setShowWhen(true)
+            .build()
+        try {
+            // separate id range so it never replaces a request alert
+            ctx.getSystemService(NotificationManager::class.java).notify(payload["tag"] ?: "info", 3_000_000 + entryId, n)
+        } catch (e: SecurityException) { Log.w(TAG, "notification permission missing", e) }
+    }
+
     fun playOnce(ctx: Context, raw: Int) {
         try {
             MediaPlayer().apply {
@@ -148,7 +184,7 @@ object Alerts {
             ctx, id * 2 + if (decision == "APPROVED") 1 else 0, i,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        return Notification.Action.Builder(Icon.createWithResource(ctx, R.drawable.ic_stat_gate), label, pi).build()
+        return Notification.Action.Builder(Icon.createWithResource(ctx, R.drawable.ic_stat_logo), label, pi).build()
     }
 }
 

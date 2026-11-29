@@ -14,7 +14,7 @@ a { color: var(--brand); }
 /* header */
 .topbar { position: sticky; top: 0; z-index: 10; background: var(--head); color: #fff;
   padding: 10px 16px; padding-top: max(10px, env(safe-area-inset-top)); display: flex; align-items: center; gap: 10px; }
-.topbar .logo { width: 30px; height: 30px; }
+.topbar .logo { width: 36px; height: 36px; border-radius: 8px; background: #fff; }
 .topbar .title { font-weight: 700; font-size: 17px; line-height: 1.1; }
 .topbar .sub { font-size: 12px; color: #fecaca; }
 .topbar .grow { flex: 1; min-width: 0; }
@@ -101,7 +101,7 @@ tr.click:hover { background: #f8fafc; }
 .login { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 16px;
   background: linear-gradient(160deg, #5f0a10, #c8102e); }
 .login .card { width: 100%; max-width: 380px; padding: 24px; }
-.login .logo { width: 64px; height: 64px; display: block; margin: 0 auto 6px; }
+.login .logo { width: 120px; height: auto; display: block; margin: 0 auto 8px; }
 .login h1 { text-align: center; margin: 0; font-size: 24px; }
 
 /* modal */

@@ -37,6 +37,8 @@ const NATIVE_STEPS = [
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const isAdmin = () => S.user?.role === 'admin';
 const isSuper = () => isAdmin() && S.user.unit_id == null;
+// may approve / reject: main admin, or a unit admin given "Can approve"
+const isApprover = () => isAdmin() && (S.user.unit_id == null || !!S.user.can_approve);
 
 function fmtTime(iso) {
   if (!iso) return '—';
@@ -106,7 +108,7 @@ function vibrate(p) { try { navigator.vibrate?.(p); } catch { /* ignore */ } }
 async function localNotify(title, body, tag) {
   if (S.pushOn || !document.hidden || typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
   const reg = await navigator.serviceWorker?.getRegistration();
-  if (reg) reg.showNotification(title, { body, tag, icon: '/icon.svg', renotify: true });
+  if (reg) reg.showNotification(title, { body, tag, icon: '/icon-192.png', badge: '/badge.png', renotify: true });
   else new Notification(title, { body, tag });
 }
 
@@ -231,7 +233,7 @@ async function start() {
   render();
   const id = new URLSearchParams(location.search).get('entry');
   if (id) { history.replaceState(null, '', '/'); openEntry(Number(id)); }
-  else if (isAdmin()) { S.decisionQueue = liveList('PENDING').map((e) => e.id).reverse(); showNextDecision(); }
+  else if (isApprover()) { S.decisionQueue = liveList('PENDING').map((e) => e.id).reverse(); showNextDecision(); }
 }
 
 // live data = pending + inside + last 24h
@@ -259,8 +261,16 @@ function connectSocket() {
   sock.on('connect_error', (err) => { S.connected = false; if (err.message === 'unauthorized') logout(true); render(); });
   sock.on('entry:new', onEntryNew);
   sock.on('entry:updated', onEntryUpdated);
+  sock.on('me:updated', (u) => {
+    const had = isApprover();
+    S.user = { ...S.user, ...u };
+    if (had && !isApprover()) { S.decisionQueue = []; if (currentModal?.type === 'decision') closeModal(); }
+    if (!had && isApprover()) { S.decisionQueue = liveList('PENDING').map((e) => e.id).reverse(); showNextDecision(); }
+    toast(isApprover() ? '✅ You can now approve / reject entries for your unit' : 'ℹ️ Approval access turned off – the main admin approves', isApprover() ? 'ok' : '');
+    render();
+  });
   sock.on('entry:reminder', (e) => {
-    if (!isAdmin()) return;
+    if (!isApprover()) return;
     S.entries[e.id] = e;
     snoozed.delete(e.id);
     beep(SOUND.request); vibrate([300, 100, 300]);
@@ -280,7 +290,7 @@ async function catchUp() {
   try {
     const before = Object.fromEntries(Object.values(S.entries).map((e) => [e.id, e.status]));
     await refreshLive();
-    if (isAdmin()) {
+    if (isApprover()) {
       const fresh = liveList('PENDING').filter((e) => !S.decisionQueue.includes(e.id) && !snoozed.has(e.id)).reverse();
       if (fresh.some((e) => before[e.id] !== 'PENDING')) { beep(SOUND.request); vibrate([300, 100, 300]); }
       fresh.forEach((e) => S.decisionQueue.push(e.id));
@@ -310,7 +320,11 @@ async function refreshStats() {
 function onEntryNew(e) {
   S.entries[e.id] = e;
   refreshStats().then(render);
-  if (isAdmin()) {
+  if (isAdmin() && !isApprover()) {
+    // unit admin without approval access: just inform
+    beep(SOUND.approved);
+    toast(`🟡 IN request – ${e.visitor_name} (${CAT[catOf(e)].label}) is waiting for admin approval`);
+  } else if (isAdmin()) {
     beep(SOUND.request); vibrate([300, 100, 300, 100, 300]);
     localNotify(`🔔 Entry request – ${e.unit_name}`, `${e.visitor_name} ${e.purpose ? '– ' + e.purpose : ''}`, `entry-${e.id}`);
     if (!S.decisionQueue.includes(e.id)) S.decisionQueue.push(e.id);
@@ -328,6 +342,12 @@ function onEntryUpdated(e) {
     beep(ok ? SOUND.approved : SOUND.rejected); vibrate(ok ? [200, 100, 200] : [600, 200, 600]);
     localNotify(ok ? '✅ APPROVED – allow entry' : '❌ REJECTED – do not allow', e.visitor_name, `entry-${e.id}`);
     showResult(e);
+  }
+  if (isAdmin() && e.status === 'EXITED' && prev && prev.status !== 'EXITED') {
+    // small notice when the guard marks someone OUT
+    beep(SOUND.approved);
+    toast(`🚪 OUT – ${e.visitor_name} (${CAT[catOf(e)].label}${e.company ? ' · ' + e.company : ''}) · inside ${fmtDur(insideMs(e))}${isSuper() ? ' · ' + e.unit_name : ''}`);
+    localNotify(`🚪 OUT – ${e.unit_name}`, `${e.visitor_name} went out · inside ${fmtDur(insideMs(e))}`, `out-${e.id}`);
   }
   if (isAdmin() && e.status !== 'PENDING') {
     S.decisionQueue = S.decisionQueue.filter((id) => id !== e.id);
@@ -379,7 +399,7 @@ function entryDetailsHTML(e) {
 
 // admin popup: approve (green) / reject (red)
 function showNextDecision() {
-  if (!isAdmin() || currentModal) return;
+  if (!isApprover() || currentModal) return;
   while (S.decisionQueue.length) {
     const id = S.decisionQueue[0];
     const e = S.entries[id];
@@ -445,7 +465,7 @@ async function openEntry(id) {
     } catch { /* ignore */ }
   }
   if (!e) { toast('Entry not found', 'err'); return; }
-  if (isAdmin() && e.status === 'PENDING') { closeModal(); openDecision(e); return; }
+  if (isApprover() && e.status === 'PENDING') { closeModal(); openDecision(e); return; }
   openModal(`
     <div class="row"><h3 class="grow">${esc(e.visitor_name)}</h3><span class="pill ${e.status}">${statusLabel(e.status)}</span></div>
     ${entryDetailsHTML(e)}
@@ -485,7 +505,7 @@ function entryCard(e, { actions = true } = {}) {
   if (e.out_time) timeLine += ` → OUT ${fmtTime(e.out_time)}`;
   let acts = '';
   if (actions) {
-    if (e.status === 'PENDING' && isAdmin()) {
+    if (e.status === 'PENDING' && isApprover()) {
       acts = `<div class="actions">
         <button class="btn red sm" data-action="quick-decide" data-id="${e.id}" data-decision="REJECTED">✖ Reject</button>
         <button class="btn green sm" data-action="quick-decide" data-id="${e.id}" data-decision="APPROVED">✔ Approve</button></div>`;
@@ -558,7 +578,7 @@ function render() {
   const keep = S.tab === 'new' ? captureForm() : null;
   app.innerHTML = `
     <header class="topbar">
-      <img class="logo" src="/icon.svg" alt="">
+      <img class="logo" src="/icon-192.png" alt="Well Worth">
       <div class="grow"><div class="title">Well Worth Gatekeeper<span class="conn ${S.connected ? 'on' : ''}" title="${S.connected ? 'Live' : 'Offline'}"></span></div>
         <div class="sub">${esc(S.user.name)} · ${isAdmin() ? 'Admin' : 'Gate guard'} · ${esc(unitLabel)}</div></div>
       <button data-action="logout">Logout</button>
@@ -575,7 +595,7 @@ function viewHTML() {
   switch (S.tab) {
     case 'new': return newEntryHTML();
     case 'waiting': return `<h2>Waiting for admin approval</h2>${listOrEmpty(liveList('PENDING'), '⏳', 'No requests waiting')}`;
-    case 'requests': return `${statsHTML()}<h2>Pending requests</h2>${listOrEmpty(liveList('PENDING'), '✅', 'No pending requests. New requests will pop up here with a sound.')}`;
+    case 'requests': return `${statsHTML()}<h2>Pending requests</h2>${isApprover() ? '' : '<div class="banner">👁 View only – you are informed of every IN / OUT for your unit. The main admin approves (they can give you approval access).</div>'}${listOrEmpty(liveList('PENDING'), '✅', 'No pending requests. New requests will pop up here with a sound.')}`;
     case 'inside': return `${isAdmin() ? statsHTML() : ''}<h2>Inside now <span class="muted small">(tap Mark OUT when they leave)</span></h2>${listOrEmpty(liveList('APPROVED'), '🏭', 'Nobody is inside right now')}`;
     case 'today': return `<h2>Last 24 hours</h2>${listOrEmpty(liveList(), '📋', 'No entries in the last 24 hours')}`;
     case 'reports': return reportsHTML();
@@ -589,7 +609,7 @@ function viewHTML() {
 
 function loginHTML() {
   return `<div class="login"><form class="card" id="login-form">
-    <img class="logo" src="/icon.svg" alt="">
+    <img class="logo" src="/logo.png" alt="Well Worth">
     <h1>Well Worth Gatekeeper</h1>
     <p class="muted small" style="text-align:center;margin:4px 0 10px">Gate entry · approval · exit register</p>
     <label for="lu">Username</label><input id="lu" name="username" autocomplete="username" autocapitalize="none" required>
@@ -834,7 +854,7 @@ function usersHTML() {
   return `<h2>Logins (guards &amp; admins)</h2>
   <form id="user-form" class="card" style="margin-bottom:14px" autocomplete="off">
     <div class="two">
-      <div><label>Role</label><select name="role"><option value="guard">Gate guard (one unit)</option><option value="admin">Admin</option></select></div>
+      <div><label>Role</label><select name="role"><option value="guard">Gate guard (one unit)</option><option value="admin">Admin (unit admin if a unit is chosen)</option></select></div>
       <div><label>Unit</label><select name="unit_id"><option value="">— All units (admin only) —</option>${unitOpts('')}</select></div>
     </div>
     <div class="two">
@@ -845,16 +865,20 @@ function usersHTML() {
       <div><label>Username *</label><input name="username" required autocapitalize="none"></div>
       <div><label>Password * (min 6)</label><input name="password" required minlength="6"></div>
     </div>
+    <label class="row" style="gap:8px;font-weight:600;margin-top:12px"><input type="checkbox" name="can_approve" value="1" style="width:auto"> Unit admin can approve / reject (optional)</label>
     <button class="btn primary" style="margin-top:12px">+ Create login</button>
   </form>
-  <div class="table-wrap"><table><thead><tr><th>Name</th><th>Username</th><th>Role</th><th>Unit</th><th>Mobile</th><th>Status</th><th></th></tr></thead><tbody>
+  <div class="table-wrap"><table><thead><tr><th>Name</th><th>Username</th><th>Role</th><th>Unit</th><th>Can approve</th><th>Mobile</th><th>Status</th><th></th></tr></thead><tbody>
   ${S.users.map((u) => `<tr><td>${esc(u.name)}</td><td>${esc(u.username)}</td><td>${u.role === 'admin' ? 'Admin' : 'Guard'}</td>
     <td><select data-action="user-unit" data-id="${u.id}" style="padding:4px 6px;min-width:120px">${u.role === 'admin' ? '<option value="">All units</option>' : ''}${unitOpts(u.unit_id)}</select></td>
+    <td>${u.role !== 'admin' ? '—' : u.unit_id == null ? '<b>Always</b> (main admin)'
+      : `<button class="btn sm ${u.can_approve ? 'green' : ''}" data-action="toggle-approve" data-id="${u.id}">${u.can_approve ? '✔ ON' : 'OFF'}</button>`}</td>
     <td>${esc(u.phone)}</td><td>${u.active ? '<span class="pill APPROVED">ACTIVE</span>' : '<span class="pill REJECTED">DISABLED</span>'}</td>
     <td class="row" style="flex-wrap:nowrap"><button class="btn sm" data-action="reset-pw" data-id="${u.id}">Reset password</button>
     <button class="btn sm" data-action="toggle-user" data-id="${u.id}">${u.active ? 'Disable' : 'Enable'}</button></td></tr>`).join('')}
   </tbody></table></div>
-  <p class="muted small">Tip: admins with a unit selected can only see and approve that unit. "All units" admin is the main admin.</p>`;
+  <p class="muted small"><b>Main admin</b> (unit = All units): gets IN / OUT alerts for every unit and always approves.<br>
+  <b>Unit admin</b> (admin with a unit): gets IN / OUT alerts for that unit only. Turn <b>Can approve</b> ON when they should approve / reject (e.g. when you are away).</p>`;
 }
 
 function nativeAlertsHTML() {
@@ -1053,6 +1077,14 @@ document.addEventListener('click', async (ev) => {
       const u = S.users.find((x) => x.id === id);
       const pw = prompt(`New password for ${u.name} (min 6 characters)`); if (!pw) return;
       try { await api(`/api/users/${id}`, { method: 'PUT', body: { password: pw } }); toast('Password changed. They must log in again.', 'ok'); } catch (e) { toast(e.message, 'err'); }
+      break;
+    }
+    case 'toggle-approve': {
+      const u = S.users.find((x) => x.id === id);
+      try {
+        await api(`/api/users/${id}`, { method: 'PUT', body: { can_approve: !u.can_approve } });
+        toast(`${u.name}: approval ${u.can_approve ? 'OFF' : 'ON'}`, 'ok'); await loadUsers();
+      } catch (e) { toast(e.message, 'err'); }
       break;
     }
     case 'toggle-user': {

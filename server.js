@@ -112,6 +112,9 @@ for (const [col, def] of [['reminder_count', 'INTEGER NOT NULL DEFAULT 0'], ['la
   ['category', "TEXT NOT NULL DEFAULT 'VISITOR'"], ['person_id', 'INTEGER']]) {
   if (!db.prepare('PRAGMA table_info(entries)').all().some((c) => c.name === col)) db.exec(`ALTER TABLE entries ADD COLUMN ${col} ${def}`);
 }
+if (!db.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'can_approve')) {
+  db.exec('ALTER TABLE users ADD COLUMN can_approve INTEGER NOT NULL DEFAULT 0');
+}
 
 // ---------------------------------------------------------------- helpers
 const now = () => new Date().toISOString();
@@ -199,10 +202,24 @@ function pushToUsers(userIds, payload, { web = true } = {}) {
   for (const t of db.prepare(`SELECT token FROM fcm_tokens WHERE user_id IN (${ph})`).all(...userIds)) jobs.push(sendFcm(t.token, data));
   return Promise.all(jobs);
 }
-// admins who can see a unit: global admins + admins of that unit
+// admins who can see a unit: main admins (all units) + admins of that unit
 const adminIdsForUnit = (unitId) =>
   db.prepare("SELECT id FROM users WHERE role='admin' AND active=1 AND (unit_id IS NULL OR unit_id = ?)")
     .all(unitId).map((r) => r.id);
+// admins allowed to approve / reject for a unit: main admins + unit admins given "Can approve"
+const approverIdsForUnit = (unitId) =>
+  db.prepare("SELECT id FROM users WHERE role='admin' AND active=1 AND (unit_id IS NULL OR (unit_id = ? AND can_approve = 1))")
+    .all(unitId).map((r) => r.id);
+// unit admins who only get informed (no approval rights right now)
+const watcherIdsForUnit = (unitId) =>
+  db.prepare("SELECT id FROM users WHERE role='admin' AND active=1 AND unit_id = ? AND can_approve = 0")
+    .all(unitId).map((r) => r.id);
+const canApprove = (u) => u.role === 'admin' && (u.unit_id == null || !!u.can_approve);
+function durationText(fromIso, toIso) {
+  const m = Math.max(0, Math.round((new Date(toIso) - new Date(fromIso)) / 60000));
+  const h = Math.floor(m / 60);
+  return h ? `${h}h ${m % 60}m` : `${m}m`;
+}
 const guardIdsForUnit = (unitId) =>
   db.prepare("SELECT id FROM users WHERE role='guard' AND active=1 AND unit_id = ?").all(unitId).map((r) => r.id);
 
@@ -214,6 +231,7 @@ app.use(express.static(path.join(__dirname, 'public')));
 const publicUser = (u) => u && ({
   id: u.id, username: u.username, name: u.name, phone: u.phone, role: u.role,
   unit_id: u.unit_id, unit_name: u.unit_name ?? null, active: !!u.active,
+  can_approve: u.role === 'admin' && (u.unit_id == null || !!u.can_approve),
 });
 const USER_SELECT = `SELECT users.*, units.name AS unit_name FROM users LEFT JOIN units ON units.id = users.unit_id`;
 
@@ -378,8 +396,8 @@ app.post('/api/users', auth, requireSuperAdmin, (req, res) => {
   if (role === 'guard' && !unitId) return res.status(400).json({ error: 'A guard must belong to a unit' });
   if (unitId && !db.prepare('SELECT 1 FROM units WHERE id = ?').get(unitId)) return res.status(400).json({ error: 'Unit not found' });
   if (db.prepare('SELECT 1 FROM users WHERE username = ?').get(username)) return res.status(400).json({ error: 'Username already taken' });
-  const r = db.prepare('INSERT INTO users(username,name,phone,password_hash,role,unit_id) VALUES (?,?,?,?,?,?)')
-    .run(username, name, clean(b.phone, 20), hashPassword(b.password), role, unitId);
+  const r = db.prepare('INSERT INTO users(username,name,phone,password_hash,role,unit_id,can_approve) VALUES (?,?,?,?,?,?,?)')
+    .run(username, name, clean(b.phone, 20), hashPassword(b.password), role, unitId, role === 'admin' && b.can_approve ? 1 : 0);
   res.json(publicUser(db.prepare(`${USER_SELECT} WHERE users.id = ?`).get(r.lastInsertRowid)));
 });
 app.put('/api/users/:id', auth, requireSuperAdmin, (req, res) => {
@@ -394,8 +412,13 @@ app.put('/api/users/:id', auth, requireSuperAdmin, (req, res) => {
   if (u.id === req.user.id && (!active || role !== 'admin' || unitId != null)) {
     return res.status(400).json({ error: 'You cannot disable or demote your own account' });
   }
-  db.prepare('UPDATE users SET name=?, phone=?, role=?, unit_id=?, active=? WHERE id=?')
-    .run(clean(b.name, 100) || u.name, 'phone' in b ? clean(b.phone, 20) : u.phone, role, unitId, active, u.id);
+  const canAppr = 'can_approve' in b ? (b.can_approve ? 1 : 0) : u.can_approve;
+  db.prepare('UPDATE users SET name=?, phone=?, role=?, unit_id=?, active=?, can_approve=? WHERE id=?')
+    .run(clean(b.name, 100) || u.name, 'phone' in b ? clean(b.phone, 20) : u.phone, role, unitId, active, canAppr, u.id);
+  if (canAppr !== u.can_approve) {
+    // tell that admin's open app right away (approve buttons appear / disappear)
+    io.to(`user:${u.id}`).emit('me:updated', publicUser(db.prepare(`${USER_SELECT} WHERE users.id = ?`).get(u.id)));
+  }
   if (b.password) {
     db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(b.password), u.id);
   }
@@ -545,11 +568,16 @@ app.post('/api/entries', auth, (req, res) => {
       clean(b.material_desc, 500), clean(b.material_qty, 100), clean(b.challan_no, 50), photo, req.user.id, now());
   const entry = getEntry(r.lastInsertRowid);
   broadcastEntry('entry:new', entry);
-  pushToUsers(adminIdsForUnit(unitId), {
+  const what = `${CATEGORY_LABEL[category].split(' ')[0]} ${entry.visitor_name}${entry.company ? ' (' + entry.company + ')' : ''}` +
+    `${entry.purpose ? ' – ' + entry.purpose : ''}${entry.material_desc ? ' – ' + entry.material_desc : ''}`;
+  pushToUsers(approverIdsForUnit(unitId), {
     title: `🔔 ${CATEGORY_LABEL[category].split(' ')[1]} at gate – ${entry.unit_name}`,
-    body: `${CATEGORY_LABEL[category].split(' ')[0]} ${entry.visitor_name}${entry.company ? ' (' + entry.company + ')' : ''}` +
-      `${entry.purpose ? ' – ' + entry.purpose : ''}${entry.material_desc ? ' – ' + entry.material_desc : ''}\nTap to approve or reject`,
+    body: `${what}\nTap to approve or reject`,
     tag: `entry-${entry.id}`, entryId: entry.id, kind: 'request', entry,
+  });
+  pushToUsers(watcherIdsForUnit(unitId), {
+    title: `🟡 IN request – ${entry.unit_name}`, body: `${what}\nWaiting for admin approval`,
+    tag: `entry-${entry.id}`, entryId: entry.id, kind: 'info',
   });
   res.json(entry);
 });
@@ -589,6 +617,7 @@ app.get('/api/entries/:id/photo', auth, (req, res) => {
 app.post('/api/entries/:id/decision', auth, requireRole('admin'), (req, res) => {
   const e = getEntry(req.params.id);
   if (!e || !canAccessUnit(req.user, e.unit_id)) return res.status(404).json({ error: 'Request not found' });
+  if (!canApprove(req.user)) return res.status(403).json({ error: 'You do not have approval access. Ask the main admin to turn on "Can approve".' });
   if (e.status !== 'PENDING') return res.status(409).json({ error: `Already ${e.status.toLowerCase()} by ${e.decided_by_name || 'someone'}` });
   const decision = req.body?.decision === 'APPROVED' ? 'APPROVED' : req.body?.decision === 'REJECTED' ? 'REJECTED' : null;
   if (!decision) return res.status(400).json({ error: 'Decision must be APPROVED or REJECTED' });
@@ -619,6 +648,14 @@ app.post('/api/entries/:id/exit', auth, (req, res) => {
   if (!r.changes) return res.status(409).json({ error: 'Already marked OUT' });
   const updated = getEntry(e.id);
   broadcastEntry('entry:updated', updated);
+  // small (not full-screen) notification to the unit's admins and the main admin
+  const cat = CATEGORY_LABEL[updated.category] || '';
+  pushToUsers(adminIdsForUnit(updated.unit_id), {
+    title: `🚪 OUT – ${updated.unit_name}`,
+    body: `${updated.visitor_name} (${cat.split(' ')[1] || ''}${updated.company ? ' · ' + updated.company : ''}) went out` +
+      `${updated.in_time ? ' · inside ' + durationText(updated.in_time, updated.out_time) : ''}\nMarked by ${req.user.name}`,
+    tag: `out-${updated.id}`, entryId: updated.id, kind: 'info',
+  });
   res.json(updated);
 });
 
@@ -657,7 +694,7 @@ function sendReminders() {
     db.prepare('UPDATE entries SET reminder_count = reminder_count + 1, last_reminded_at = ? WHERE id = ?').run(now(), id);
     const e = getEntry(id);
     const mins = Math.round((Date.now() - new Date(e.requested_at)) / 60000);
-    pushToUsers(adminIdsForUnit(e.unit_id), {
+    pushToUsers(approverIdsForUnit(e.unit_id), {
       title: `⏰ Still waiting ${mins} min – ${e.unit_name}`,
       body: `${e.entry_type === 'PERSON' ? '👤' : '📦'} ${e.visitor_name} is waiting at the gate. Tap to approve or reject`,
       tag: `entry-${e.id}`, entryId: e.id, kind: 'request', entry: e,

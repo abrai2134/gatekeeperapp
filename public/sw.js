@@ -10,11 +10,11 @@ self.addEventListener('push', (event) => {
     body: data.body || '',
     tag: data.tag,
     renotify: true,             // sound + pop again even if an older one with the same tag is showing
-    requireInteraction: true,   // stays on screen until the guard / admin taps it
+    requireInteraction: data.kind !== 'info', // IN/OUT info notices are small; requests and results stay until tapped
     silent: false,
-    vibrate: urgent ? [400, 150, 400, 150, 400, 150, 400] : [250, 100, 250],
-    icon: '/icon.svg',
-    badge: '/icon.svg',
+    vibrate: urgent ? [400, 150, 400, 150, 400, 150, 400] : data.kind === 'info' ? [150] : [250, 100, 250],
+    icon: '/icon-192.png',
+    badge: '/badge.png',
     timestamp: Date.now(),
     data: { url: data.entryId ? `/?entry=${data.entryId}` : '/' },
   }));
