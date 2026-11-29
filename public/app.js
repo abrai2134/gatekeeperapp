@@ -102,6 +102,18 @@ const SOUND = {
   approved: [[660, 0.15], [990, 0.3]],
   rejected: [[400, 0.25], [260, 0.4]],
 };
+// each unit has its own alert sound (1-6), so the admin knows which unit is calling
+const UNIT_SOUNDS = ['Siren', 'Rising', 'Ding-dong', 'Fast beep', 'Horn', 'Trill'];
+let unitAudio = null;
+function playUnitSound(n, short = false, force = false) {
+  if (Native && !force) return; // the Android app plays it itself
+  n = Math.min(6, Math.max(1, Number(n) || 1));
+  try {
+    if (unitAudio) unitAudio.pause();
+    unitAudio = new Audio(`/sounds/s${n}${short ? '_short' : ''}.wav`);
+    unitAudio.play().catch(() => beep(short ? SOUND.approved : SOUND.request));
+  } catch { beep(short ? SOUND.approved : SOUND.request); }
+}
 function vibrate(p) { try { navigator.vibrate?.(p); } catch { /* ignore */ } }
 
 // local notification when the tab is in the background and push is not set up
@@ -273,7 +285,7 @@ function connectSocket() {
     if (!isApprover()) return;
     S.entries[e.id] = e;
     snoozed.delete(e.id);
-    beep(SOUND.request); vibrate([300, 100, 300]);
+    playUnitSound(e.unit_sound); vibrate([300, 100, 300]);
     if (!S.decisionQueue.includes(e.id)) S.decisionQueue.push(e.id);
     showNextDecision();
     render();
@@ -292,7 +304,8 @@ async function catchUp() {
     await refreshLive();
     if (isApprover()) {
       const fresh = liveList('PENDING').filter((e) => !S.decisionQueue.includes(e.id) && !snoozed.has(e.id)).reverse();
-      if (fresh.some((e) => before[e.id] !== 'PENDING')) { beep(SOUND.request); vibrate([300, 100, 300]); }
+      const firstNew = fresh.find((e) => before[e.id] !== 'PENDING');
+      if (firstNew) { playUnitSound(firstNew.unit_sound); vibrate([300, 100, 300]); }
       fresh.forEach((e) => S.decisionQueue.push(e.id));
       showNextDecision();
     } else {
@@ -322,10 +335,10 @@ function onEntryNew(e) {
   refreshStats().then(render);
   if (isAdmin() && !isApprover()) {
     // unit admin without approval access: just inform
-    beep(SOUND.approved);
+    playUnitSound(e.unit_sound, true);
     toast(`🟡 IN request – ${e.visitor_name} (${CAT[catOf(e)].label}) is waiting for admin approval`);
   } else if (isAdmin()) {
-    beep(SOUND.request); vibrate([300, 100, 300, 100, 300]);
+    playUnitSound(e.unit_sound); vibrate([300, 100, 300, 100, 300]);
     localNotify(`🔔 Entry request – ${e.unit_name}`, `${e.visitor_name} ${e.purpose ? '– ' + e.purpose : ''}`, `entry-${e.id}`);
     if (!S.decisionQueue.includes(e.id)) S.decisionQueue.push(e.id);
     showNextDecision();
@@ -345,7 +358,7 @@ function onEntryUpdated(e) {
   }
   if (isAdmin() && e.status === 'EXITED' && prev && prev.status !== 'EXITED') {
     // small notice when the guard marks someone OUT
-    beep(SOUND.approved);
+    playUnitSound(e.unit_sound, true);
     toast(`🚪 OUT – ${e.visitor_name} (${CAT[catOf(e)].label}${e.company ? ' · ' + e.company : ''}) · inside ${fmtDur(insideMs(e))}${isSuper() ? ' · ' + e.unit_name : ''}`);
     localNotify(`🚪 OUT – ${e.unit_name}`, `${e.visitor_name} went out · inside ${fmtDur(insideMs(e))}`, `out-${e.id}`);
   }
@@ -889,6 +902,9 @@ function unitsHTML() {
     <div class="row"><b class="grow">${esc(u.name)}</b>${u.code ? `<span class="pill type">${esc(u.code)}</span>` : ''}${u.active ? '' : '<span class="pill REJECTED">INACTIVE</span>'}</div>
     <div class="muted small">${esc(u.address || '')}</div>
     <div class="muted small">${S.users.filter((x) => x.unit_id === u.id && x.role === 'guard').length} guard login(s)</div>
+    <div class="row" style="margin-top:8px;gap:6px"><span class="small" style="font-weight:600">🔔 Alert sound</span>
+      <select data-action="unit-sound" data-id="${u.id}" style="width:auto;padding:5px 8px">${UNIT_SOUNDS.map((n, i) => `<option value="${i + 1}" ${Number(u.sound) === i + 1 ? 'selected' : ''}>${i + 1}. ${n}</option>`).join('')}</select>
+      <button class="btn sm" data-action="test-sound" data-sound="${u.sound}">▶ Test</button></div>
     <div class="actions row" style="margin-top:8px"><button class="btn sm" data-action="edit-unit" data-id="${u.id}">Rename</button>
     <button class="btn sm" data-action="toggle-unit" data-id="${u.id}">${u.active ? 'Deactivate' : 'Activate'}</button></div>
   </div>`).join('')}</div>`;
@@ -1072,6 +1088,7 @@ document.addEventListener('click', async (ev) => {
     case 'enable-push': enablePush(); break;
     case 'test-push': testPush(el); break;
     case 'voice': startVoice(el.dataset.field); break;
+    case 'test-sound': playUnitSound(el.dataset.sound, false, true); break;
     case 'people-cat': S.peopleFilter.category = el.dataset.cat; render(); break;
     case 'edit-person': {
       const p = S.people.find((x) => x.id === id);
@@ -1161,6 +1178,16 @@ document.addEventListener('input', (ev) => {
   }
 });
 document.addEventListener('change', async (ev) => {
+  if (ev.target.dataset?.action === 'unit-sound') {
+    const id = Number(ev.target.dataset.id), snd = Number(ev.target.value);
+    try {
+      await api(`/api/units/${id}`, { method: 'PUT', body: { sound: snd } });
+      S.units = await api('/api/units'); render();
+      playUnitSound(snd, false, true);
+      toast(`Sound changed to ${UNIT_SOUNDS[snd - 1]} ✔`, 'ok');
+    } catch (e) { toast(e.message, 'err'); }
+    return;
+  }
   if (ev.target.dataset?.action === 'voice-lang') {
     try { localStorage.setItem('gk_voice_lang', ev.target.value); } catch { /* ignore */ }
     document.querySelectorAll('.voice-lang').forEach((s) => { s.value = ev.target.value; });

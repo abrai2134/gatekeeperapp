@@ -105,7 +105,7 @@ class AlertActivity : Activity() {
         // the notification sound is replaced by our own ringing while this screen is visible
         Alerts.cancel(this, entryId)
         when (kind) {
-            "request" -> { showRequest(entry, i); startRing(R.raw.gate_alarm, loop = true) }
+            "request" -> { showRequest(entry, i); startRing(Alerts.fullSound(Alerts.soundNo(i.getStringExtra("sound"))), loop = true) }
             "approved" -> { showResult(true, entry, i); startRing(R.raw.gate_ok, loop = false) }
             "rejected" -> { showResult(false, entry, i); startRing(R.raw.gate_no, loop = false) }
             else -> {

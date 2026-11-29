@@ -37,17 +37,25 @@ class GateMessagingService : FirebaseMessagingService() {
 
 object Alerts {
     // v2: own bundled sounds (Android does not allow changing the sound of an existing channel)
-    const val CH_REQUEST = "gate_requests_v2"
+    // one channel per unit sound (1-6) so each unit rings differently
+    val SOUND_NAMES = arrayOf("Siren", "Rising", "Ding-dong", "Fast beep", "Horn", "Trill")
+    private val FULL = intArrayOf(R.raw.ww_s1, R.raw.ww_s2, R.raw.ww_s3, R.raw.ww_s4, R.raw.ww_s5, R.raw.ww_s6)
+    private val SHORT = intArrayOf(R.raw.ww_s1_short, R.raw.ww_s2_short, R.raw.ww_s3_short, R.raw.ww_s4_short, R.raw.ww_s5_short, R.raw.ww_s6_short)
+    fun soundNo(v: String?): Int = (v?.toIntOrNull() ?: 1).coerceIn(1, 6)
+    fun fullSound(n: Int) = FULL[n - 1]
+    fun shortSound(n: Int) = SHORT[n - 1]
+    fun requestChannel(n: Int) = "gate_req_s$n"
+    fun infoChannel(n: Int) = "gate_info_s$n"
+    val CH_REQUEST = requestChannel(1)
     const val CH_APPROVED = "gate_approved_v2"
     const val CH_REJECTED = "gate_rejected_v2"
-    const val CH_INFO = "gate_info_v1"
     const val TEST_ID = 999_999
 
     fun soundUri(ctx: Context, raw: Int): Uri = Uri.parse("android.resource://${ctx.packageName}/$raw")
 
     fun createChannels(ctx: Context) {
         val nm = ctx.getSystemService(NotificationManager::class.java)
-        for (old in listOf("gate_requests", "gate_results")) nm.deleteNotificationChannel(old)
+        for (old in listOf("gate_requests", "gate_results", "gate_requests_v2", "gate_info_v1")) nm.deleteNotificationChannel(old)
         val alarmAttrs = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_ALARM) // uses alarm volume: plays even when ringer is on silent/vibrate
             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
@@ -61,18 +69,27 @@ object Alerts {
                 lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                 setBypassDnd(true)
             }
-        nm.createNotificationChannels(listOf(
-            channel(CH_REQUEST, "Gate entry requests", "Rings and shows a full-screen alert when a visitor or material is waiting at the gate",
-                R.raw.gate_alarm, longArrayOf(0, 700, 300, 700, 300, 700)),
+        val infoAttrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
+        val perUnit = (1..6).flatMap { n ->
+            listOf(
+                channel(requestChannel(n), "Entry requests – sound $n (${SOUND_NAMES[n - 1]})",
+                    "Full-screen alert for units that use the ${SOUND_NAMES[n - 1]} sound", fullSound(n), longArrayOf(0, 700, 300, 700, 300, 700)),
+                // small pop-up (not full-screen) for IN / OUT updates to admins
+                NotificationChannel(infoChannel(n), "IN / OUT updates – sound $n (${SOUND_NAMES[n - 1]})", NotificationManager.IMPORTANCE_HIGH).apply {
+                    description = "Small pop-up when someone is marked OUT or a request is waiting at your unit"
+                    setSound(soundUri(ctx, shortSound(n)), infoAttrs)
+                    enableVibration(true)
+                    vibrationPattern = longArrayOf(0, 200)
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                },
+            )
+        }
+        nm.createNotificationChannels(perUnit + listOf(
             channel(CH_APPROVED, "Approved alerts", "Full-screen green alert when the admin approves", R.raw.gate_ok, longArrayOf(0, 300, 150, 300)),
             channel(CH_REJECTED, "Rejected alerts", "Full-screen red alert when the admin rejects", R.raw.gate_no, longArrayOf(0, 800, 300, 800, 300, 800)),
-            // small pop-up (not full-screen) for IN / OUT updates to admins
-            NotificationChannel(CH_INFO, "IN / OUT updates", NotificationManager.IMPORTANCE_HIGH).apply {
-                description = "Small pop-up when someone is marked OUT or a request is waiting at your unit"
-                enableVibration(true)
-                vibrationPattern = longArrayOf(0, 200)
-                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
-            },
         ))
     }
 
@@ -92,7 +109,7 @@ object Alerts {
         if (kind == "info") { showInfo(ctx, payload); return }
         if (MainActivity.isInForeground && kind != "test") {
             // app is open on screen: the app itself shows the big popup; we add the sound
-            playOnce(ctx, when (kind) { "approved" -> R.raw.gate_ok; "rejected" -> R.raw.gate_no; else -> R.raw.gate_alarm })
+            playOnce(ctx, when (kind) { "approved" -> R.raw.gate_ok; "rejected" -> R.raw.gate_no; "test" -> R.raw.gate_ok; else -> fullSound(soundNo(payload["sound"])) })
             MainActivity.nudge()
             return
         }
@@ -105,7 +122,7 @@ object Alerts {
         val fullScreen = PendingIntent.getActivity(
             ctx, id, alertIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val b = Notification.Builder(ctx, when (kind) { "approved" -> CH_APPROVED; "rejected" -> CH_REJECTED; else -> CH_REQUEST })
+        val b = Notification.Builder(ctx, when (kind) { "approved" -> CH_APPROVED; "rejected" -> CH_REJECTED; else -> requestChannel(soundNo(payload["sound"])) })
             .setSmallIcon(R.drawable.ic_stat_logo)
             .setColor(if (kind == "rejected") 0xFFDC2626.toInt() else if (kind == "approved") 0xFF16A34A.toInt() else 0xFFC8102E.toInt())
             .setContentTitle(payload["title"] ?: "Well Worth Gatekeeper")
@@ -136,14 +153,14 @@ object Alerts {
 
     /** Small heads-up notification (e.g. "🚪 OUT – Unit 1: Suresh went out"). Tapping opens the app. */
     private fun showInfo(ctx: Context, payload: Map<String, String>) {
-        if (MainActivity.isInForeground) { MainActivity.nudge(); return } // the open app shows its own notice
+        if (MainActivity.isInForeground) { playOnce(ctx, shortSound(soundNo(payload["sound"]))); MainActivity.nudge(); return } // the open app shows its own notice
         val entryId = payload["entryId"]?.toIntOrNull() ?: 0
         val open = PendingIntent.getActivity(
             ctx, 3_000_000 + entryId,
             Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP).putExtra("entryId", entryId),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val n = Notification.Builder(ctx, CH_INFO)
+        val n = Notification.Builder(ctx, infoChannel(soundNo(payload["sound"])))
             .setSmallIcon(R.drawable.ic_stat_logo)
             .setColor(0xFFC8102E.toInt())
             .setContentTitle(payload["title"] ?: "Well Worth Gatekeeper")

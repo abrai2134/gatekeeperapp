@@ -180,6 +180,15 @@ server.listen(0, async () => {
     const toAdmin = fcmSent.find((m) => m.token === 'admin-phone' && m.data.kind === 'request');
     assert.ok(toAdmin, 'admin phone got FCM request');
     assert.equal(toAdmin.android.priority, 'HIGH');
+    assert.equal(toAdmin.data.sound, '1', 'unit 1 uses sound 1');
+    // ---- each unit has its own sound; admin can change it
+    const units = (await call(admin, 'GET', '/api/units')).data;
+    assert.deepEqual(units.map((x) => x.sound).sort(), [1, 2], 'different default sound per unit');
+    assert.equal((await call(admin, 'PUT', '/api/units/1', { sound: 9 })).status, 400);
+    assert.equal((await call(g1, 'PUT', '/api/units/1', { sound: 4 })).status, 403);
+    await call(admin, 'PUT', '/api/units/1', { sound: 4 });
+    assert.equal((await call(admin, 'GET', '/api/units')).data.find((x) => x.id === 1).sound, 4);
+    assert.equal((await call(admin, 'GET', '/api/units')).data.find((x) => x.id === 1).name, 'Unit 1', 'name kept');
     assert.equal(JSON.parse(toAdmin.data.entry).visitor_name, 'Android test');
     assert.equal(db.prepare("SELECT COUNT(*) c FROM fcm_tokens WHERE token='dead-token'").get().c, 0, 'dead token removed');
     await call(admin, 'POST', `/api/entries/${fe.id}/decision`, { decision: 'APPROVED' });
@@ -193,6 +202,7 @@ server.listen(0, async () => {
     for (const tok of ['admin-phone', 'unit-admin-phone']) {
       const out = fcmSent.find((m) => m.token === tok && m.data.kind === 'info' && m.data.title.startsWith('🚪 OUT'));
       assert.ok(out, `${tok} got OUT notice`); assert.match(out.data.body, /Android test .* went out/);
+      assert.equal(out.data.sound, '4', 'OUT notice uses the unit sound chosen by admin');
     }
     assert.ok(!fcmSent.find((m) => m.token === 'guard-phone' && m.data.kind === 'info'), 'guards do not get OUT notices');
     { const t = (await call(g1, 'POST', '/api/push/test', {})).data;

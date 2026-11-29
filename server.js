@@ -112,12 +112,17 @@ for (const [col, def] of [['reminder_count', 'INTEGER NOT NULL DEFAULT 0'], ['la
   ['category', "TEXT NOT NULL DEFAULT 'VISITOR'"], ['person_id', 'INTEGER']]) {
   if (!db.prepare('PRAGMA table_info(entries)').all().some((c) => c.name === col)) db.exec(`ALTER TABLE entries ADD COLUMN ${col} ${def}`);
 }
+if (!db.prepare('PRAGMA table_info(units)').all().some((c) => c.name === 'sound')) {
+  db.exec('ALTER TABLE units ADD COLUMN sound INTEGER NOT NULL DEFAULT 0'); // 0 = automatic (different per unit)
+}
 if (!db.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'can_approve')) {
   db.exec('ALTER TABLE users ADD COLUMN can_approve INTEGER NOT NULL DEFAULT 0');
 }
 
 // ---------------------------------------------------------------- helpers
 const now = () => new Date().toISOString();
+// alert sound for a unit: chosen one (1-6) or automatic, different per unit
+const UNIT_SOUND = 'CASE WHEN sound BETWEEN 1 AND 6 THEN sound ELSE ((id - 1) % 6) + 1 END';
 
 function hashPassword(pw) {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -360,8 +365,8 @@ app.post('/api/push/unsubscribe', auth, (req, res) => {
 app.get('/api/units', auth, (req, res) => {
   const s = scopeUnit(req.user);
   const rows = s == null
-    ? db.prepare('SELECT * FROM units ORDER BY name').all()
-    : db.prepare('SELECT * FROM units WHERE id = ?').all(s);
+    ? db.prepare(`SELECT *, ${UNIT_SOUND} AS sound FROM units ORDER BY name`).all()
+    : db.prepare(`SELECT *, ${UNIT_SOUND} AS sound FROM units WHERE id = ?`).all(s);
   res.json(rows);
 });
 app.post('/api/units', auth, requireSuperAdmin, (req, res) => {
@@ -376,6 +381,12 @@ app.put('/api/units/:id', auth, requireSuperAdmin, (req, res) => {
   if (!u) return res.status(404).json({ error: 'Unit not found' });
   const name = clean(req.body?.name, 100) || u.name;
   const active = req.body?.active == null ? u.active : (req.body.active ? 1 : 0);
+  if ('sound' in (req.body || {})) {
+    const snd = Number(req.body.sound);
+    if (!(snd >= 1 && snd <= 6)) return res.status(400).json({ error: 'Sound must be 1 to 6' });
+    db.prepare('UPDATE units SET sound = ? WHERE id = ?').run(snd, u.id);
+    if (!('name' in req.body)) return res.json(db.prepare(`SELECT *, ${UNIT_SOUND} AS sound FROM units WHERE id = ?`).get(u.id));
+  }
   db.prepare('UPDATE units SET name=?, code=?, address=?, active=? WHERE id=?')
     .run(name, clean(req.body?.code, 30), clean(req.body?.address, 300), active, u.id);
   res.json(db.prepare('SELECT * FROM units WHERE id = ?').get(u.id));
@@ -430,7 +441,8 @@ app.put('/api/users/:id', auth, requireSuperAdmin, (req, res) => {
 
 // ---- entries
 const ENTRY_SELECT = `
-  SELECT e.id, e.unit_id, un.name AS unit_name, e.entry_type, e.category, e.person_id, e.visitor_name, e.phone, e.company, e.purpose,
+  SELECT e.id, e.unit_id, un.name AS unit_name,
+         CASE WHEN un.sound BETWEEN 1 AND 6 THEN un.sound ELSE ((un.id - 1) % 6) + 1 END AS unit_sound, e.entry_type, e.category, e.person_id, e.visitor_name, e.phone, e.company, e.purpose,
          e.whom_to_meet, e.vehicle_no, e.id_proof, e.persons_count, e.material_desc, e.material_qty, e.challan_no,
          (e.photo IS NOT NULL) AS has_photo, e.status, e.requested_at, e.decided_at, e.admin_remark,
          e.in_time, e.out_time, e.out_remark,
@@ -576,11 +588,11 @@ app.post('/api/entries', auth, (req, res) => {
   pushToUsers(approverIdsForUnit(unitId), {
     title: `🔔 ${CATEGORY_LABEL[category].split(' ')[1]} at gate – ${entry.unit_name}`,
     body: `${what}\nTap to approve or reject`,
-    tag: `entry-${entry.id}`, entryId: entry.id, kind: 'request', entry,
+    tag: `entry-${entry.id}`, entryId: entry.id, kind: 'request', sound: entry.unit_sound, entry,
   });
   pushToUsers(watcherIdsForUnit(unitId), {
     title: `🟡 IN request – ${entry.unit_name}`, body: `${what}\nWaiting for admin approval`,
-    tag: `entry-${entry.id}`, entryId: entry.id, kind: 'info',
+    tag: `entry-${entry.id}`, entryId: entry.id, kind: 'info', sound: entry.unit_sound,
   });
   res.json(entry);
 });
@@ -657,7 +669,7 @@ app.post('/api/entries/:id/exit', auth, (req, res) => {
     title: `🚪 OUT – ${updated.unit_name}`,
     body: `${updated.visitor_name} (${cat.split(' ')[1] || ''}${updated.company ? ' · ' + updated.company : ''}) went out` +
       `${updated.in_time ? ' · inside ' + durationText(updated.in_time, updated.out_time) : ''}\nMarked by ${req.user.name}`,
-    tag: `out-${updated.id}`, entryId: updated.id, kind: 'info',
+    tag: `out-${updated.id}`, entryId: updated.id, kind: 'info', sound: updated.unit_sound,
   });
   res.json(updated);
 });
@@ -700,7 +712,7 @@ function sendReminders() {
     pushToUsers(approverIdsForUnit(e.unit_id), {
       title: `⏰ Still waiting ${mins} min – ${e.unit_name}`,
       body: `${e.entry_type === 'PERSON' ? '👤' : '📦'} ${e.visitor_name} is waiting at the gate. Tap to approve or reject`,
-      tag: `entry-${e.id}`, entryId: e.id, kind: 'request', entry: e,
+      tag: `entry-${e.id}`, entryId: e.id, kind: 'request', sound: e.unit_sound, entry: e,
     });
     io.to(`unit:${e.unit_id}`).to('admins:all').emit('entry:reminder', e);
   }
