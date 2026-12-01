@@ -39,6 +39,10 @@ object Prefs {
     var fcmToken: String? get() = str("fcm"); set(v) = put("fcm", v)
     /** login token for which the current FCM token was registered on the server */
     var registeredFor: String? get() = str("regfor"); set(v) = put("regfor", v)
+    /** Alert sound mode on this phone: auto (follow phone) / ring / vibrate / silent */
+    var alertMode: String
+        get() = sp.getString("alert_mode", "auto") ?: "auto"
+        set(v) = sp.edit().putString("alert_mode", v).apply()
     var askedNotifPermission: Boolean
         get() = sp.getBoolean("asked_notif", false)
         set(v) = sp.edit().putBoolean("asked_notif", v).apply()

@@ -29,7 +29,7 @@ function nativeStatus() {
 }
 const NATIVE_STEPS = [
   ['registered', 'Phone connected to server for alerts', null],
-  ['notifications', 'Notifications allowed with sound (Alert / Pop on screen)', 'notifications'],
+  ['notifications', 'Notifications allowed (Pop on screen)', 'notifications'],
   ['fullScreen', 'Full-screen alerts allowed (shows on lock screen)', 'fullscreen'],
   ['overlay', 'Display over other apps (popup while phone is in use)', 'overlay'],
   ['battery', 'Battery: not optimised (alerts while phone sleeps)', 'battery'],
@@ -86,8 +86,44 @@ document.addEventListener('pointerdown', () => {
   if (!audioCtx) { try { audioCtx = new (window.AudioContext || window.webkitAudioContext)(); } catch { /* no audio */ } }
   audioCtx?.resume?.();
 }, { capture: true });
+// ---- Alert sound mode (per phone / browser): follow phone, always ring, vibrate only, silent
+const ALERT_MODES = [
+  ['auto', '📱 Follow phone', 'Rings when the phone is on sound, vibrates on vibrate, quiet on silent'],
+  ['ring', '🔔 Always ring', 'Rings even when the phone is on silent – best for gate phones'],
+  ['vibrate', '📳 Vibrate only', 'Never rings, only vibrates'],
+  ['silent', '🔕 Silent', 'No sound or vibration – the pop-up still appears'],
+];
+const nativeHasModes = () => !!(Native && typeof Native.getAlertMode === 'function');
+function getAlertMode() {
+  if (nativeHasModes()) { try { return Native.getAlertMode(); } catch { /* old app */ } }
+  try { return localStorage.getItem('gk_alert_mode') || 'auto'; } catch { return 'auto'; }
+}
+function setAlertMode(m) {
+  if (nativeHasModes()) Native.setAlertMode(m);
+  else { try { localStorage.setItem('gk_alert_mode', m); } catch { /* ignore */ } }
+}
+// browser only: what to do instead of a sound (a website cannot see the phone's silent switch)
+function webSoundAllowed() {
+  const m = getAlertMode();
+  if (m === 'silent') return false;
+  if (m === 'vibrate') { vibrate([300, 120, 300]); return false; }
+  return true;
+}
+function alertModeHTML() {
+  if (Native && !nativeHasModes()) return '<p class="small muted">Update the app to choose Ring / Vibrate / Silent.</p>';
+  const cur = getAlertMode();
+  const phone = nativeHasModes() && typeof Native.phoneRingerMode === 'function' ? Native.phoneRingerMode() : null;
+  return `<div class="card" style="margin-bottom:14px">
+    <b>🔔 Alert sound mode on this ${Native ? 'phone' : 'browser'}</b>
+    ${phone ? `<div class="small muted" style="margin-top:4px">Phone is now on: <b>${{ normal: '🔊 Sound', vibrate: '📳 Vibrate', silent: '🔕 Silent' }[phone] || phone}</b></div>` : ''}
+    <div class="modes">${ALERT_MODES.filter(([k]) => Native || k !== 'auto').map(([k, t, d]) => `<label class="mode ${cur === k || (!Native && cur === 'auto' && k === 'ring') ? 'on' : ''}">
+      <input type="radio" name="alert-mode" value="${k}" ${cur === k || (!Native && cur === 'auto' && k === 'ring') ? 'checked' : ''}>
+      <span><b>${t}</b><small>${d}</small></span></label>`).join('')}</div>
+  </div>`;
+}
 function beep(pattern) {
   if (Native || !audioCtx) return; // inside the Android app the phone plays its own alarm sound
+  if (!webSoundAllowed()) return;
   let t = audioCtx.currentTime;
   for (const [freq, dur] of pattern) {
     const o = audioCtx.createOscillator(), g = audioCtx.createGain();
@@ -107,6 +143,7 @@ const UNIT_SOUNDS = ['Siren', 'Rising', 'Ding-dong', 'Fast beep', 'Horn', 'Trill
 let unitAudio = null;
 function playUnitSound(n, short = false, force = false) {
   if (Native && !force) return; // the Android app plays it itself
+  if (!force && !webSoundAllowed()) return;
   n = Math.min(6, Math.max(1, Number(n) || 1));
   try {
     if (unitAudio) unitAudio.pause();
@@ -1022,6 +1059,7 @@ function accountHTML() {
       <dl class="kv"><dt>Name</dt><dd>${esc(S.user.name)}</dd><dt>Username</dt><dd>${esc(S.user.username)}</dd>
       <dt>Role</dt><dd>${isAdmin() ? 'Admin' : 'Gate guard'}</dd><dt>Unit</dt><dd>${esc(S.user.unit_name || 'All units')}</dd></dl>
     </div>
+    ${alertModeHTML()}
     ${nativeAlertsHTML()}
     ${pwFormHTML()}`;
   }
@@ -1040,6 +1078,7 @@ function accountHTML() {
     <b>📱 Android phone?</b> Install the Well Worth Gatekeeper app for <b>full-screen alerts</b> that pop up in front of everything, even on the lock screen.
     <div style="margin-top:10px"><a class="btn primary" href="/app" style="text-decoration:none;display:inline-block">⬇ Download Android app</a></div>
   </div>
+  ${alertModeHTML()}
   ${pwFormHTML()}`;
 }
 function pwFormHTML() {
@@ -1188,6 +1227,15 @@ document.addEventListener('input', (ev) => {
   }
 });
 document.addEventListener('change', async (ev) => {
+  if (ev.target.name === 'alert-mode') {
+    setAlertMode(ev.target.value);
+    const t = ALERT_MODES.find(([k]) => k === ev.target.value);
+    toast(`${t[1]} ✔`, 'ok');
+    render();
+    if (nativeHasModes() && typeof Native.previewAlert === 'function') Native.previewAlert(); // short demo
+    else if (!Native) { if (webSoundAllowed()) playUnitSound(1, true, true); }
+    return;
+  }
   if (ev.target.classList?.contains('person-photo-input') && ev.target.files[0]) {
     const id = Number(ev.target.dataset.id);
     const p = S.people.find((x) => x.id === id);

@@ -185,7 +185,7 @@ class MainActivity : Activity() {
         val nm = getSystemService(NotificationManager::class.java)
         if (!nm.areNotificationsEnabled()) return false
         val ch = nm.getNotificationChannel(Alerts.CH_REQUEST)
-        return ch == null || (ch.importance >= NotificationManager.IMPORTANCE_HIGH && ch.sound != null)
+        return ch == null || ch.importance >= NotificationManager.IMPORTANCE_HIGH
     }
 
     private fun fullScreenOk(): Boolean =
@@ -264,6 +264,14 @@ class MainActivity : Activity() {
 
         @JavascriptInterface fun openSetting(name: String) = runOnUiThread { this@MainActivity.openSetting(name) }
         @JavascriptInterface fun retryRegister() = Push.setup(applicationContext)
+
+        /** Alert sound mode on this phone: auto / ring / vibrate / silent */
+        @JavascriptInterface fun getAlertMode(): String = Ringer.mode()
+        @JavascriptInterface fun setAlertMode(mode: String) { if (mode in Ringer.MODES) Prefs.alertMode = mode }
+        /** the phone's own switch right now: normal / vibrate / silent */
+        @JavascriptInterface fun phoneRingerMode(): String = Ringer.phoneMode(this@MainActivity)
+        /** short demo of the current mode */
+        @JavascriptInterface fun previewAlert() = Ringer.start(applicationContext, Alerts.fullSound(1), false, Ringer.VIB_REQUEST)
 
         /** Voice typing with the phone's speech recognition (Google voice input). */
         @JavascriptInterface

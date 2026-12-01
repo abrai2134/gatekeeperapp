@@ -9,7 +9,6 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.drawable.Icon
 import android.media.AudioAttributes
-import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -36,62 +35,43 @@ class GateMessagingService : FirebaseMessagingService() {
 }
 
 object Alerts {
-    // v2: own bundled sounds (Android does not allow changing the sound of an existing channel)
-    // one channel per unit sound (1-6) so each unit rings differently
+    // Sounds: each unit has its own (1-6). The channels are silent – Ringer plays sound / vibration
+    // according to the phone's "Alert sound mode" (ring / follow phone / vibrate / silent).
     val SOUND_NAMES = arrayOf("Siren", "Rising", "Ding-dong", "Fast beep", "Horn", "Trill")
     private val FULL = intArrayOf(R.raw.ww_s1, R.raw.ww_s2, R.raw.ww_s3, R.raw.ww_s4, R.raw.ww_s5, R.raw.ww_s6)
     private val SHORT = intArrayOf(R.raw.ww_s1_short, R.raw.ww_s2_short, R.raw.ww_s3_short, R.raw.ww_s4_short, R.raw.ww_s5_short, R.raw.ww_s6_short)
     fun soundNo(v: String?): Int = (v?.toIntOrNull() ?: 1).coerceIn(1, 6)
     fun fullSound(n: Int) = FULL[n - 1]
     fun shortSound(n: Int) = SHORT[n - 1]
-    fun requestChannel(n: Int) = "gate_req_s$n"
-    fun infoChannel(n: Int) = "gate_info_s$n"
-    val CH_REQUEST = requestChannel(1)
-    const val CH_APPROVED = "gate_approved_v2"
-    const val CH_REJECTED = "gate_rejected_v2"
+    const val CH_REQUEST = "ww_requests_v3"
+    const val CH_RESULT = "ww_results_v3"
+    const val CH_INFO = "ww_info_v3"
     const val TEST_ID = 999_999
 
     fun soundUri(ctx: Context, raw: Int): Uri = Uri.parse("android.resource://${ctx.packageName}/$raw")
 
     fun createChannels(ctx: Context) {
         val nm = ctx.getSystemService(NotificationManager::class.java)
-        for (old in listOf("gate_requests", "gate_results", "gate_requests_v2", "gate_info_v1")) nm.deleteNotificationChannel(old)
-        val alarmAttrs = AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_ALARM) // uses alarm volume: plays even when ringer is on silent/vibrate
-            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-            .build()
-        fun channel(id: String, name: String, desc: String, raw: Int, vib: LongArray) =
+        val old = mutableListOf("gate_requests", "gate_results", "gate_requests_v2", "gate_info_v1", "gate_approved_v2", "gate_rejected_v2")
+        for (n in 1..6) { old += "gate_req_s$n"; old += "gate_info_s$n" }
+        old.forEach { nm.deleteNotificationChannel(it) }
+        fun silent(id: String, name: String, desc: String) =
             NotificationChannel(id, name, NotificationManager.IMPORTANCE_HIGH).apply {
                 description = desc
-                setSound(soundUri(ctx, raw), alarmAttrs)
-                enableVibration(true)
-                vibrationPattern = vib
+                setSound(null, null)          // sound + vibration come from Ringer (follows Alert sound mode)
+                enableVibration(false)
                 lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                 setBypassDnd(true)
             }
-        val infoAttrs = AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_NOTIFICATION)
-            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-            .build()
-        val perUnit = (1..6).flatMap { n ->
-            listOf(
-                channel(requestChannel(n), "Entry requests – sound $n (${SOUND_NAMES[n - 1]})",
-                    "Full-screen alert for units that use the ${SOUND_NAMES[n - 1]} sound", fullSound(n), longArrayOf(0, 700, 300, 700, 300, 700)),
-                // small pop-up (not full-screen) for IN / OUT updates to admins
-                NotificationChannel(infoChannel(n), "IN / OUT updates – sound $n (${SOUND_NAMES[n - 1]})", NotificationManager.IMPORTANCE_HIGH).apply {
-                    description = "Small pop-up when someone is marked OUT or a request is waiting at your unit"
-                    setSound(soundUri(ctx, shortSound(n)), infoAttrs)
-                    enableVibration(true)
-                    vibrationPattern = longArrayOf(0, 200)
-                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
-                },
-            )
-        }
-        nm.createNotificationChannels(perUnit + listOf(
-            channel(CH_APPROVED, "Approved alerts", "Full-screen green alert when the admin approves", R.raw.gate_ok, longArrayOf(0, 300, 150, 300)),
-            channel(CH_REJECTED, "Rejected alerts", "Full-screen red alert when the admin rejects", R.raw.gate_no, longArrayOf(0, 800, 300, 800, 300, 800)),
+        nm.createNotificationChannels(listOf(
+            silent(CH_REQUEST, "Entry requests", "Full-screen alert when someone is waiting at the gate"),
+            silent(CH_RESULT, "Approve / reject results", "Full-screen green / red alert for the guard"),
+            silent(CH_INFO, "IN / OUT updates", "Small pop-up when someone is marked OUT or a request is waiting at your unit"),
         ))
     }
+
+    private fun stopIntent(ctx: Context, id: Int): PendingIntent = PendingIntent.getBroadcast(
+        ctx, 4_000_000 + id, Intent(ctx, StopRingReceiver::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
 
     fun cancel(ctx: Context, id: Int) {
         ctx.getSystemService(NotificationManager::class.java).cancel(id)
@@ -103,13 +83,18 @@ object Alerts {
         if (kind == "closed") {
             // another admin already decided – stop ringing here
             cancel(ctx, id)
+            Ringer.stop()
             AlertActivity.closeIfShowing(id, payload["by"])
             return
         }
         if (kind == "info") { showInfo(ctx, payload); return }
         if (MainActivity.isInForeground && kind != "test") {
             // app is open on screen: the app itself shows the big popup; we add the sound
-            playOnce(ctx, when (kind) { "approved" -> R.raw.gate_ok; "rejected" -> R.raw.gate_no; "test" -> R.raw.gate_ok; else -> fullSound(soundNo(payload["sound"])) })
+            when (kind) {
+                "approved" -> Ringer.start(ctx, R.raw.gate_ok, false, Ringer.VIB_RESULT)
+                "rejected" -> Ringer.start(ctx, R.raw.gate_no, false, Ringer.VIB_REJECT)
+                else -> Ringer.start(ctx, fullSound(soundNo(payload["sound"])), false, Ringer.VIB_REQUEST)
+            }
             MainActivity.nudge()
             return
         }
@@ -122,7 +107,7 @@ object Alerts {
         val fullScreen = PendingIntent.getActivity(
             ctx, id, alertIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val b = Notification.Builder(ctx, when (kind) { "approved" -> CH_APPROVED; "rejected" -> CH_REJECTED; else -> requestChannel(soundNo(payload["sound"])) })
+        val b = Notification.Builder(ctx, if (isRequest) CH_REQUEST else CH_RESULT)
             .setSmallIcon(R.drawable.ic_stat_logo)
             .setColor(if (kind == "rejected") 0xFFDC2626.toInt() else if (kind == "approved") 0xFF16A34A.toInt() else 0xFFC8102E.toInt())
             .setContentTitle(payload["title"] ?: "Well Worth Gatekeeper")
@@ -134,12 +119,19 @@ object Alerts {
             .setContentIntent(fullScreen)
             .setAutoCancel(true)
             .setShowWhen(true)
+            .setDeleteIntent(stopIntent(ctx, id))
         if (kind == "request") {
             b.addAction(action(ctx, id, "REJECTED", "✖ Reject"))
             b.addAction(action(ctx, id, "APPROVED", "✔ Approve"))
         }
         val n = b.build()
-        if (kind == "request") n.flags = n.flags or Notification.FLAG_INSISTENT // keeps ringing until handled
+        // sound / vibration according to this phone's Alert sound mode (keeps ringing for requests until handled)
+        when (kind) {
+            "request" -> Ringer.start(ctx, fullSound(soundNo(payload["sound"])), true, Ringer.VIB_REQUEST)
+            "approved" -> Ringer.start(ctx, R.raw.gate_ok, false, Ringer.VIB_RESULT)
+            "rejected" -> Ringer.start(ctx, R.raw.gate_no, false, Ringer.VIB_REJECT)
+            else -> Ringer.start(ctx, R.raw.gate_ok, false, Ringer.VIB_RESULT)
+        }
         try {
             ctx.getSystemService(NotificationManager::class.java).notify(id, n)
         } catch (e: SecurityException) {
@@ -153,14 +145,15 @@ object Alerts {
 
     /** Small heads-up notification (e.g. "🚪 OUT – Unit 1: Suresh went out"). Tapping opens the app. */
     private fun showInfo(ctx: Context, payload: Map<String, String>) {
-        if (MainActivity.isInForeground) { playOnce(ctx, shortSound(soundNo(payload["sound"]))); MainActivity.nudge(); return } // the open app shows its own notice
+        Ringer.start(ctx, shortSound(soundNo(payload["sound"])), false, Ringer.VIB_INFO)
+        if (MainActivity.isInForeground) { MainActivity.nudge(); return } // the open app shows its own notice
         val entryId = payload["entryId"]?.toIntOrNull() ?: 0
         val open = PendingIntent.getActivity(
             ctx, 3_000_000 + entryId,
             Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP).putExtra("entryId", entryId),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val n = Notification.Builder(ctx, infoChannel(soundNo(payload["sound"])))
+        val n = Notification.Builder(ctx, CH_INFO)
             .setSmallIcon(R.drawable.ic_stat_logo)
             .setColor(0xFFC8102E.toInt())
             .setContentTitle(payload["title"] ?: "Well Worth Gatekeeper")
@@ -176,21 +169,6 @@ object Alerts {
             // separate id range so it never replaces a request alert
             ctx.getSystemService(NotificationManager::class.java).notify(payload["tag"] ?: "info", 3_000_000 + entryId, n)
         } catch (e: SecurityException) { Log.w(TAG, "notification permission missing", e) }
-    }
-
-    fun playOnce(ctx: Context, raw: Int) {
-        try {
-            MediaPlayer().apply {
-                setAudioAttributes(AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ALARM)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                    .build())
-                setDataSource(ctx, soundUri(ctx, raw))
-                setOnCompletionListener { it.release() }
-                prepare()
-                start()
-            }
-        } catch (e: Exception) { Log.w(TAG, "sound failed", e) }
     }
 
     private fun action(ctx: Context, id: Int, decision: String, label: String): Notification.Action {
@@ -220,6 +198,7 @@ class DecisionReceiver : BroadcastReceiver() {
                     else -> r.error()
                 }
                 Alerts.cancel(ctx, id)
+                Ringer.stop()
                 AlertActivity.closeIfShowing(id, null)
                 Handler(Looper.getMainLooper()).post { Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show() }
             } finally {

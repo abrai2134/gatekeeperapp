@@ -7,8 +7,6 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.media.AudioAttributes
-import android.media.AudioManager
-import android.media.MediaPlayer
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -59,8 +57,6 @@ class AlertActivity : Activity() {
 
     private var entryId = 0
     private var busy = false
-    private var player: MediaPlayer? = null
-    private var savedAlarmVolume: Int? = null
     private val handler = Handler(Looper.getMainLooper())
     private val d get() = resources.displayMetrics.density
     private fun dp(v: Int) = (v * d).toInt()
@@ -258,58 +254,12 @@ class AlertActivity : Activity() {
     }
 
     // ---------------------------------------------------------------- helpers
-    /**
-     * Plays the app's own alert sound on the ALARM channel (works even when the ringer is on
-     * silent / vibrate) and vibrates. If the alarm volume is low it is raised while ringing and
-     * put back afterwards.
-     */
+    /** Sound / vibration follow this phone's Alert sound mode (see Ringer). */
     private fun startRing(raw: Int, loop: Boolean) {
-        stopRing()
-        val am = getSystemService(AudioManager::class.java)
-        try {
-            val max = am.getStreamMaxVolume(AudioManager.STREAM_ALARM)
-            val cur = am.getStreamVolume(AudioManager.STREAM_ALARM)
-            val wanted = (max * 0.8).toInt().coerceAtLeast(1)
-            if (cur < wanted) {
-                savedAlarmVolume = cur
-                am.setStreamVolume(AudioManager.STREAM_ALARM, wanted, 0)
-            }
-        } catch (e: Exception) { /* not allowed on this phone (e.g. Do Not Disturb) */ }
-        try {
-            player = MediaPlayer().apply {
-                setAudioAttributes(AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ALARM)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                    .build())
-                setDataSource(this@AlertActivity, Alerts.soundUri(this@AlertActivity, raw))
-                isLooping = loop
-                setOnCompletionListener { if (!loop) restoreVolume() }
-                prepare()
-                start()
-            }
-        } catch (e: Exception) { /* no sound possible */ }
-        try {
-            val vib = getSystemService(Vibrator::class.java)
-            val pattern = if (loop) longArrayOf(0, 700, 300, 700, 1200) else longArrayOf(0, 400, 200, 400)
-            vib?.vibrate(VibrationEffect.createWaveform(pattern, if (loop) 0 else -1))
-        } catch (e: Exception) { }
-        if (loop) handler.postDelayed({ stopRing() }, 90_000) // stop ringing after 1.5 minutes
+        Ringer.start(this, raw, loop, if (loop) Ringer.VIB_REQUEST else if (raw == R.raw.gate_no) Ringer.VIB_REJECT else Ringer.VIB_RESULT, 90_000)
     }
 
-    fun stopRing() {
-        handler.removeCallbacksAndMessages(null)
-        try { player?.stop() } catch (e: Exception) { }
-        try { player?.release() } catch (e: Exception) { }
-        player = null
-        try { getSystemService(Vibrator::class.java)?.cancel() } catch (e: Exception) { }
-        restoreVolume()
-    }
-
-    private fun restoreVolume() {
-        val v = savedAlarmVolume ?: return
-        savedAlarmVolume = null
-        try { getSystemService(AudioManager::class.java).setStreamVolume(AudioManager.STREAM_ALARM, v, 0) } catch (e: Exception) { }
-    }
+    fun stopRing() = Ringer.stop()
 
     private fun openApp() {
         stopRing()
