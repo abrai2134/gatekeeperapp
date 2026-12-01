@@ -271,7 +271,32 @@ async function logout(silent) {
   render();
 }
 
+// ---- "Update available" notice for the Android app
+const versionNewer = (a, b) => {
+  const pa = String(a || '').split('.').map(Number), pb = String(b || '').split('.').map(Number);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0);
+  }
+  return false;
+};
+let lastUpdateCheck = 0;
+async function checkAppUpdate(force) {
+  if (!Native || (!force && Date.now() - lastUpdateCheck < 30 * 60 * 1000)) return;
+  lastUpdateCheck = Date.now();
+  try { S.latestApp = await api('/api/android/latest'); render(); } catch { /* offline – try later */ }
+}
+const updateAvailable = () => !!(Native && S.latestApp && versionNewer(S.latestApp.version, Native.version()));
+function updateBanner() {
+  if (!updateAvailable()) return '';
+  let snoozed = false;
+  try { snoozed = localStorage.getItem('gk_update_later') === S.latestApp.version && Date.now() < Number(localStorage.getItem('gk_update_later_until') || 0); } catch { /* ignore */ }
+  if (snoozed && S.tab !== 'account') return '';
+  return `<div class="banner update"><span class="grow">🆕 <b>New app version ${esc(S.latestApp.version)} available</b><br><span class="small">You have ${esc(Native.version())}. Update to get the latest features and fixes.</span></span>
+    <a class="btn primary sm" href="${esc(S.latestApp.url)}" style="text-decoration:none">⬇ Update now</a>
+    ${S.tab === 'account' ? '' : '<button class="btn sm" data-action="update-later">Later</button>'}</div>`;
+}
 async function start() {
+  checkAppUpdate(true);
   if (Native) { try { Native.setSession(S.token, JSON.stringify(S.user)); } catch { /* ignore */ } }
   S.tab = isAdmin() ? 'requests' : 'new';
   S.units = await api('/api/units');
@@ -359,7 +384,7 @@ async function catchUp() {
   } catch { /* offline – try again later */ } finally { catchingUp = false; }
   render();
 }
-window.gkCatchUp = () => { catchUp(); };
+window.gkCatchUp = () => { catchUp(); checkAppUpdate(); };
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { catchUp(); checkPush().then(render); } });
 window.addEventListener('online', catchUp);
 setInterval(() => { if (!document.hidden) catchUp(); }, 60000);
@@ -634,7 +659,7 @@ function render() {
       <button data-action="logout">Logout</button>
     </header>
     <nav class="tabs">${tabs.map(([k, label, n]) => `<button class="tab ${S.tab === k ? 'active' : ''}" data-action="tab" data-tab="${k}">${label}${n ? `<span class="badge">${n}</span>` : ''}</button>`).join('')}</nav>
-    <main>${pushBanner()}${viewHTML()}</main>`;
+    <main>${updateBanner()}${pushBanner()}${viewHTML()}</main>`;
   if (keep) restoreForm(keep);
   syncStaffRules();
   if (S.tab === 'reports' && !S.report.filters) runReport();
@@ -1009,7 +1034,7 @@ function nativeAlertsHTML() {
       <button class="btn" data-action="test-push">📨 Send test alert</button>
       <button class="btn" data-action="render">🔄 Re-check</button>
     </div>
-    <p class="muted small" style="margin-bottom:0">Tap <b>Send test alert</b>, then lock the phone straight away – the full-screen alert should appear within a few seconds. App version ${esc(Native.version())}</p>
+    <p class="muted small" style="margin-bottom:0">Tap <b>Send test alert</b>, then lock the phone straight away – the full-screen alert should appear within a few seconds. App version ${esc(Native.version())}${S.latestApp ? (updateAvailable() ? ` – <b style="color:var(--brand)">version ${esc(S.latestApp.version)} available, see the update notice above</b>` : ' – ✅ latest version') : ''}</p>
   </div>`;
 }
 // ---- staff & vendors list (admin)
@@ -1137,6 +1162,9 @@ document.addEventListener('click', async (ev) => {
     case 'enable-push': enablePush(); break;
     case 'test-push': testPush(el); break;
     case 'voice': startVoice(el.dataset.field); break;
+    case 'update-later':
+      try { localStorage.setItem('gk_update_later', S.latestApp.version); localStorage.setItem('gk_update_later_until', String(Date.now() + 24 * 3600 * 1000)); } catch { /* ignore */ }
+      render(); break;
     case 'test-sound': playUnitSound(el.dataset.sound, false, true); break;
     case 'people-cat': S.peopleFilter.category = el.dataset.cat; render(); break;
     case 'edit-person': {

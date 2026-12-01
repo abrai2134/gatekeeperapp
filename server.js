@@ -341,7 +341,33 @@ app.get('/api/android/config', (req, res) => {
   res.json(fcm.clientConfig);
 });
 // short link to download the latest Android app
-app.get('/app', (req, res) => res.redirect(process.env.ANDROID_APK_URL || 'https://github.com/abrai2134/gatekeeperapp/releases/latest/download/gatekeeper.apk'));
+// latest Android app version (from the GitHub release made by the build), cached for 10 minutes
+const APK_REPO = process.env.ANDROID_RELEASES_REPO || 'abrai2134/gatekeeperapp';
+let latestApk = { at: 0, data: null };
+async function getLatestApk() {
+  if (latestApk.data && Date.now() - latestApk.at < 10 * 60 * 1000) return latestApk.data;
+  try {
+    const url = process.env.ANDROID_LATEST_URL || `https://api.github.com/repos/${APK_REPO}/releases/latest`;
+    const r = await fetch(url, { headers: { 'User-Agent': 'gatekeeper-server', Accept: 'application/vnd.github+json' } });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const j = await r.json();
+    const apk = (j.assets || []).find((x) => String(x.name).endsWith('.apk'));
+    if (!apk) throw new Error('no apk in release');
+    latestApk = { at: Date.now(), data: { version: String(j.tag_name || '').replace(/^android-v/, ''), url: apk.browser_download_url, publishedAt: j.published_at } };
+  } catch (e) { /* keep the last known version */ }
+  return latestApk.data;
+}
+app.get('/api/android/latest', async (req, res) => {
+  const d = await getLatestApk();
+  if (!d) return res.status(503).json({ error: 'Could not check for updates' });
+  res.set('Cache-Control', 'no-store').json(d);
+});
+app.get('/app', async (req, res) => {
+  // exact file of the newest version (never an old cached download)
+  const d = process.env.ANDROID_APK_URL ? null : await getLatestApk();
+  res.set('Cache-Control', 'no-store')
+    .redirect(process.env.ANDROID_APK_URL || d?.url || `https://github.com/${APK_REPO}/releases/latest/download/gatekeeper.apk`);
+});
 app.post('/api/push/test', auth, async (req, res) => {
   const delay = Math.min(10, Math.max(0, Number(req.body?.delay) || 0));
   if (delay) await wait(delay * 1000); // gives time to lock the phone before the test arrives

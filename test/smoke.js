@@ -15,6 +15,10 @@ const mock = http.createServer((req, res) => {
   let body = '';
   req.on('data', (c) => { body += c; });
   req.on('end', () => {
+    if (req.url === '/releases/latest') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ tag_name: 'android-v1.0.999', published_at: '2026-12-01T00:00:00Z', assets: [{ name: 'gatekeeper.apk', browser_download_url: 'https://example.invalid/gatekeeper-1.0.999.apk' }] }));
+    }
     if (req.url === '/token') {
       const jwt = new URLSearchParams(body).get('assertion').split('.');
       const ok = crypto.verify('RSA-SHA256', Buffer.from(`${jwt[0]}.${jwt[1]}`), publicKey, Buffer.from(jwt[2], 'base64url'));
@@ -33,6 +37,7 @@ let base;
 mock.listen(0, () => {
   const mp = mock.address().port;
   process.env.FCM_API_BASE = `http://127.0.0.1:${mp}`;
+  process.env.ANDROID_LATEST_URL = `http://127.0.0.1:${mp}/releases/latest`;
   process.env.FIREBASE_SERVICE_ACCOUNT = JSON.stringify({
     project_id: 'demo', client_email: 'x@demo.iam.gserviceaccount.com', token_uri: `http://127.0.0.1:${mp}/token`,
     private_key: privateKey.export({ type: 'pkcs8', format: 'pem' }),
@@ -218,6 +223,12 @@ server.listen(0, async () => {
       assert.deepEqual([t.devices, t.delivered, t.android.serverReady, t.android.appConfig], [1, 1, true, true]); }
     await call(g1, 'POST', '/api/push/fcm/remove', { token: 'guard-phone' });
     assert.equal((await call(g1, 'GET', '/api/push/status')).data.android, 0);
+
+    // app update check
+    const latest = (await call(g1, 'GET', '/api/android/latest')).data;
+    assert.deepEqual([latest.version, latest.url], ['1.0.999', 'https://example.invalid/gatekeeper-1.0.999.apk']);
+    const dl = await fetch(`${base}/app`, { redirect: 'manual' });
+    assert.equal(dl.headers.get('location'), 'https://example.invalid/gatekeeper-1.0.999.apk', '/app gives the exact newest file');
 
     const stats = (await call(admin, 'GET', '/api/stats')).data;
     assert.deepEqual([stats.pending, stats.inside, stats.today, stats.rejected], [0, 0, 8, 5]);

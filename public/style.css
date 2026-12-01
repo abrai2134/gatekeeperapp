@@ -191,3 +191,5 @@ details.mat summary { cursor: pointer; font-weight: 600; color: #334155; }
 .mode input { width: 20px; height: 20px; flex: 0 0 20px; accent-color: var(--brand); }
 .mode span { display: flex; flex-direction: column; }
 .mode small { color: var(--muted); font-weight: 400; }
+
+.banner.update { background: #ecfdf5; border-color: #6ee7b7; color: #064e3b; }
