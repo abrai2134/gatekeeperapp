@@ -356,6 +356,7 @@ async function refreshLive() {
 }
 const liveList = (...statuses) => Object.values(S.entries)
   .filter((e) => !statuses.length || statuses.includes(e.status))
+  .filter((e) => !(isAdmin() && e.status === 'PENDING' && e.auto_waiting)) // being auto-approved: no popup for admins
   .sort((a, b) => b.requested_at.localeCompare(a.requested_at));
 
 function connectSocket() {
@@ -454,6 +455,11 @@ function onEntryUpdated(e) {
     beep(ok ? SOUND.approved : SOUND.rejected); vibrate(ok ? [200, 100, 200] : [600, 200, 600]);
     localNotify(ok ? '✅ APPROVED – allow entry' : '❌ REJECTED – do not allow', e.visitor_name, `entry-${e.id}`);
     showResult(e);
+  }
+  if (isAdmin() && e.auto_approved && e.status === 'APPROVED' && (!prev || prev.status === 'PENDING')) {
+    // ⚡ auto approve: small notice only
+    playUnitSound(e.unit_sound, true);
+    toast(`✅ Auto-approved – ${e.visitor_name} (${CAT[catOf(e)].label})${isSuper() ? ' · ' + e.unit_name : ''}`, 'ok');
   }
   if (isAdmin() && e.status === 'EXITED' && prev && prev.status !== 'EXITED') {
     // small notice when the guard marks someone OUT

@@ -7,6 +7,7 @@ const http = require('http');
 const crypto = require('crypto');
 const assert = require('assert');
 process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'gk-test-'));
+process.env.AUTO_APPROVE_DELAY_SEC = '1'; // auto approve delay (15 s in real use)
 
 // ---- fake Google OAuth + FCM server
 const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -57,7 +58,7 @@ const call = async (token, method, url, body) => {
   const r = await fetch(base + url, { method, headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) }, body: body ? JSON.stringify(body) : undefined });
   return { status: r.status, data: await r.json().catch(() => null) };
 };
-const waitFor = (sock, ev) => new Promise((ok, bad) => { const t = setTimeout(() => bad(new Error('timeout ' + ev)), 3000); sock.once(ev, (d) => { clearTimeout(t); ok(d); }); });
+const waitFor = (sock, ev) => { const where = new Error().stack.split('\n')[2]; return new Promise((ok, bad) => { const t = setTimeout(() => bad(new Error('timeout ' + ev + ' ' + where)), 3000); sock.once(ev, (d) => { clearTimeout(t); ok(d); }); }); };
 const connect = (token) => new Promise((ok, bad) => { const s = io(base, { auth: { token }, transports: ['websocket'] }); s.on('connect', () => ok(s)); s.on('connect_error', bad); });
 
 server.listen(0, async () => {
@@ -237,8 +238,12 @@ server.listen(0, async () => {
     assert.equal((await pWait).status, 'APPROVED');
     assert.equal((await call(g1, 'GET', '/api/auto-approve')).data.length, 0, 'guards are not told');
     assert.equal((await call(admin, 'GET', '/api/auto-approve')).data.length, 1, 'admin sees it');
-    assert.equal((await call(g2, 'GET', '/api/auto-approve')).data.length, 0, 'unit 2 not affected');
-    const auto = (await call(g1, 'POST', '/api/entries', V('Auto vendor'))).data;
+    assert.equal((await call(a2, 'GET', '/api/auto-approve')).data.length, 0, 'unit 2 not affected');
+    let auto = (await call(g1, 'POST', '/api/entries', V('Auto vendor'))).data;
+    assert.equal(auto.status, 'PENDING', 'guard first sees it waiting'); assert.equal(auto.auto_waiting, 1);
+    const pAuto = waitFor(sG1, 'entry:updated');
+    assert.equal((await pAuto).status, 'APPROVED', 'approved after the delay');
+    auto = (await call(admin, 'GET', '/api/entries?q=Auto%20vendor')).data[0];
     assert.equal(auto.status, 'APPROVED'); assert.equal(auto.auto_approved, 1); assert.equal(auto.admin_remark, null, 'no visible remark for the guard'); assert.equal(auto.decided_by_name, 'Main Admin');
     assert.ok(auto.in_time, 'IN time recorded');
     const u2e = (await call(g2, 'POST', '/api/entries', V('Unit 2 vendor'))).data;
@@ -247,6 +252,7 @@ server.listen(0, async () => {
     await new Promise((r) => setTimeout(r, 300));
     assert.ok(fcmSent.find((m) => m.token === 'admin-phone' && m.data.kind === 'info' && m.data.title.startsWith('✅ Auto-approved')), 'admin gets small notice');
     assert.ok(!fcmSent.find((m) => m.data.kind === 'request' && m.data.entryId === String(auto.id)), 'no ringing alert for auto-approved');
+    assert.ok(!fcmSent.find((m) => m.token === 'admin-phone' && m.data.kind === 'request' && m.data.entryId === String(auto.id)), 'admin phone did not ring');
     assert.equal((await call(admin, 'POST', `/api/auto-approve/${rule.id}/stop`)).status, 200);
     const afterStop = (await call(g1, 'POST', '/api/entries', V('After stop'))).data;
     assert.equal(afterStop.status, 'PENDING', 'back to normal after stop');
@@ -254,7 +260,8 @@ server.listen(0, async () => {
     const r2 = (await call(admin, 'POST', '/api/auto-approve', { minutes: 10 })).data; // all units – also approves 'After stop'
     assert.equal(r2.approvedNow, 1);
     db.prepare('UPDATE auto_rules SET until = ? WHERE id = ?').run(new Date(Date.now() - 1000).toISOString(), r2.id);
-    assert.equal((await call(g1, 'POST', '/api/entries', V('After expiry'))).data.status, 'PENDING', 'expired rule ignored');
+    const exp = (await call(g1, 'POST', '/api/entries', V('After expiry'))).data;
+    assert.equal(exp.status, 'PENDING'); assert.equal(exp.auto_waiting, 0, 'expired rule ignored');
     for (const id of [waiting.id, auto.id]) await call(g1, 'POST', `/api/entries/${id}/exit`, {});
     const pend = (await call(admin, 'GET', '/api/entries?status=PENDING')).data;
     for (const x of pend) await call(admin, 'POST', `/api/entries/${x.id}/decision`, { decision: 'REJECTED' });

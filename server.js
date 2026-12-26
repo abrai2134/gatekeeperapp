@@ -118,7 +118,7 @@ CREATE TABLE IF NOT EXISTS people (
 CREATE INDEX IF NOT EXISTS idx_people_cat ON people(category, unit_id);
 `);
 for (const [col, def] of [['reminder_count', 'INTEGER NOT NULL DEFAULT 0'], ['last_reminded_at', 'TEXT'],
-  ['category', "TEXT NOT NULL DEFAULT 'VISITOR'"], ['person_id', 'INTEGER'], ['auto_approved', 'INTEGER NOT NULL DEFAULT 0']]) {
+  ['category', "TEXT NOT NULL DEFAULT 'VISITOR'"], ['person_id', 'INTEGER'], ['auto_approved', 'INTEGER NOT NULL DEFAULT 0'], ['auto_due_at', 'TEXT']]) {
   if (!db.prepare('PRAGMA table_info(entries)').all().some((c) => c.name === col)) db.exec(`ALTER TABLE entries ADD COLUMN ${col} ${def}`);
 }
 // earlier auto-approved entries carried a visible remark – move it to the hidden flag
@@ -484,7 +484,7 @@ const ENTRY_SELECT = `
   SELECT e.id, e.unit_id, un.name AS unit_name,
          CASE WHEN un.sound BETWEEN 1 AND 6 THEN un.sound ELSE ((un.id - 1) % 6) + 1 END AS unit_sound, e.entry_type, e.category, e.person_id, e.visitor_name, e.phone, e.company, e.purpose,
          e.whom_to_meet, e.vehicle_no, e.id_proof, e.persons_count, e.material_desc, e.material_qty, e.challan_no,
-         (e.photo IS NOT NULL) AS has_photo, e.status, e.requested_at, e.decided_at, e.admin_remark, e.auto_approved,
+         (e.photo IS NOT NULL) AS has_photo, e.status, e.requested_at, e.decided_at, e.admin_remark, e.auto_approved, (e.auto_due_at IS NOT NULL AND e.status = 'PENDING') AS auto_waiting,
          e.in_time, e.out_time, e.out_remark,
          rq.name AS requested_by_name, dc.name AS decided_by_name, ob.name AS out_by_name
   FROM entries e
@@ -635,17 +635,13 @@ app.post('/api/entries', auth, (req, res) => {
   let entry = getEntry(r.lastInsertRowid);
   const rule = activeAutoRule(unitId);
   if (rule) {
-    // ⚡ auto approve is ON: approved straight away, admins only get a small notice
-    const t = now();
-    db.prepare(`UPDATE entries SET status='APPROVED', decided_by=?, decided_at=?, in_time=?, auto_approved=1 WHERE id=?`)
-      .run(rule.created_by, t, t, entry.id);
+    // ⚡ auto approve is ON: the guard sees it waiting like a normal request, it is approved after a short
+    // delay (so it looks like a normal approval) and admins only get a small notice – no ringing alert
+    const due = new Date(Date.now() + AUTO_DELAY_SEC * 1000).toISOString();
+    db.prepare('UPDATE entries SET auto_due_at = ? WHERE id = ?').run(due, entry.id);
     entry = getEntry(entry.id);
-    broadcastEntry('entry:new', entry);
-    pushToUsers(adminIdsForUnit(unitId), {
-      title: `✅ Auto-approved – ${entry.unit_name}`,
-      body: `${CATEGORY_LABEL[category].split(' ')[0]} ${entry.visitor_name}${entry.company ? ' (' + entry.company + ')' : ''}${entry.purpose ? ' – ' + entry.purpose : ''}`,
-      tag: `entry-${entry.id}`, entryId: entry.id, kind: 'info', sound: entry.unit_sound,
-    });
+    io.to(`guards:${unitId}`).emit('entry:new', entry);
+    setTimeout(runDueAutoApprovals, AUTO_DELAY_SEC * 1000 + 50);
     return res.json(entry);
   }
   broadcastEntry('entry:new', entry);
@@ -740,7 +736,25 @@ function autoRulesFor(user) {
                      WHERE r.stopped_at IS NULL AND r.until > ? ${s2 == null ? '' : 'AND (r.unit_id IS NULL OR r.unit_id = ?)'}
                      ORDER BY r.until`).all(now(), ...(s2 == null ? [] : [s2]));
 }
-const autoChanged = () => io.emit('auto:changed'); // guards get an empty list, so they never see it
+const autoChanged = () => io.emit('auto:changed');
+const AUTO_DELAY_SEC = Number(process.env.AUTO_APPROVE_DELAY_SEC ?? 15);
+// approve entries whose auto approve delay has passed (also catches up after a server restart)
+function runDueAutoApprovals() {
+  const due = db.prepare(`SELECT e.id, r.created_by FROM entries e
+      LEFT JOIN auto_rules r ON r.id = (SELECT id FROM auto_rules WHERE (unit_id IS NULL OR unit_id = e.unit_id) ORDER BY id DESC LIMIT 1)
+      WHERE e.status = 'PENDING' AND e.auto_due_at IS NOT NULL AND e.auto_due_at <= ?`).all(now());
+  for (const d of due) {
+    const by = db.prepare('SELECT * FROM users WHERE id = ?').get(d.created_by) || db.prepare("SELECT * FROM users WHERE role = 'admin' AND unit_id IS NULL LIMIT 1").get();
+    const e = decideEntry(d.id, by, 'APPROVED', null, true);
+    if (!e) continue;
+    pushToUsers(adminIdsForUnit(e.unit_id), {
+      title: `✅ Auto-approved – ${e.unit_name}`,
+      body: `${(CATEGORY_LABEL[e.category] || '').split(' ')[0]} ${e.visitor_name}${e.company ? ' (' + e.company + ')' : ''}${e.purpose ? ' – ' + e.purpose : ''}`,
+      tag: `entry-${e.id}`, entryId: e.id, kind: 'info', sound: e.unit_sound,
+    });
+  }
+}
+setInterval(() => { try { runDueAutoApprovals(); } catch (err) { console.error(err); } }, 5000).unref(); // guards get an empty list, so they never see it
 app.get('/api/auto-approve', auth, (req, res) => res.json(req.user.role === 'admin' ? autoRulesFor(req.user) : []));
 app.post('/api/auto-approve', auth, requireRole('admin'), (req, res) => {
   if (!canApprove(req.user)) return res.status(403).json({ error: 'You do not have approval access' });
@@ -821,7 +835,7 @@ const REMIND_EVERY_MIN = Number(process.env.REMIND_EVERY_MIN || 2);
 const REMIND_MAX = Number(process.env.REMIND_MAX || 5);
 function sendReminders() {
   const cutoff = new Date(Date.now() - REMIND_EVERY_MIN * 60000).toISOString();
-  const due = db.prepare(`SELECT id FROM entries WHERE status='PENDING' AND reminder_count < ?
+  const due = db.prepare(`SELECT id FROM entries WHERE status='PENDING' AND auto_due_at IS NULL AND reminder_count < ?
                           AND COALESCE(last_reminded_at, requested_at) <= ?`).all(REMIND_MAX, cutoff);
   for (const { id } of due) {
     db.prepare('UPDATE entries SET reminder_count = reminder_count + 1, last_reminded_at = ? WHERE id = ?').run(now(), id);
@@ -851,6 +865,7 @@ io.on('connection', (socket) => {
   socket.join(`user:${u.id}`);
   if (u.role === 'admin' && u.unit_id == null) socket.join('admins:all');
   else if (u.unit_id) socket.join(`unit:${u.unit_id}`);
+  if (u.role === 'guard' && u.unit_id) socket.join(`guards:${u.unit_id}`);
 });
 
 if (require.main === module) {
