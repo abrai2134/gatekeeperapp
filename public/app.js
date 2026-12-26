@@ -322,7 +322,7 @@ const minsLeft = (r) => Math.max(0, Math.ceil((new Date(r.until) - Date.now()) /
 const leftText = (r) => { const m = minsLeft(r); return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m left` : `${m} min left`; };
 function autoBanner() {
   const act = activeAuto();
-  if (!act.length || S.tab === 'requests') return '';
+  if (!isAdmin() || !act.length || S.tab === 'requests') return ''; // guards are never shown auto approve
   return act.map((r) => `<div class="banner auto">⚡ <b>Auto approve ON</b> – ${esc(r.unit_name || 'All units')} until ${fmtTime(r.until)}
     (<span class="auto-left" data-until="${esc(r.until)}">${leftText(r)}</span>)${isAdmin() ? '' : ' – entries are approved instantly'}</div>`).join('');
 }
@@ -497,7 +497,7 @@ function entryDetailsHTML(e) {
     ['Vehicle no.', e.vehicle_no],
     ['ID proof', e.id_proof],
     ['Requested', `${fmtFull(e.requested_at)} by ${esc(e.requested_by_name || '')}`, true],
-    ['Decision', e.decided_at ? `${e.status === 'REJECTED' ? 'Rejected' : 'Approved'} ${fmtFull(e.decided_at)} by ${esc(e.decided_by_name || '')}` : null, true],
+    ['Decision', e.decided_at ? `${e.status === 'REJECTED' ? 'Rejected' : 'Approved'} ${fmtFull(e.decided_at)} by ${esc(e.decided_by_name || '')}${e.auto_approved && isAdmin() ? ' <span class="pill auto">⚡ Auto-approved</span>' : ''}` : null, true],
     ['Admin remark', e.admin_remark],
     ['IN time', e.in_time ? fmtFull(e.in_time) : null],
     ['OUT time', e.out_time ? `${fmtFull(e.out_time)} by ${esc(e.out_by_name || '')}` : null, true],
@@ -970,7 +970,7 @@ function reportsHTML() {
     ${rows.map((r) => `<tr class="click" data-action="open" data-id="${r.id}"><td>${r.id}</td>${isSuper() ? `<td>${esc(r.unit_name)}</td>` : ''}
       <td>${catLabel(r)}</td><td>${esc(r.visitor_name)}</td><td>${esc(r.phone)}</td><td>${esc(r.company)}</td>
       <td>${esc(r.entry_type === 'PERSON' ? r.purpose : `${r.material_desc || ''}${r.material_qty ? ' × ' + r.material_qty : ''}`)}</td><td>${esc(r.vehicle_no)}</td>
-      <td>${fmtFull(r.requested_at)}</td><td><span class="pill ${r.status}">${statusLabel(r.status)}</span></td><td>${esc(r.decided_by_name)}</td>
+      <td>${fmtFull(r.requested_at)}</td><td><span class="pill ${r.status}">${statusLabel(r.status)}</span></td><td>${esc(r.decided_by_name)}${r.auto_approved ? ' ⚡' : ''}</td>
       <td>${fmtFull(r.in_time)}</td><td>${fmtFull(r.out_time)}</td><td>${r.in_time ? fmtDur(insideMs(r)) : ''}</td></tr>`).join('')}
   </tbody></table></div>` : '<div class="empty"><div class="i">🔍</div>No entries for these filters</div>'}`;
 }
@@ -995,11 +995,11 @@ async function runReport(form) {
 function downloadCSV() {
   const rows = S.report.rows;
   const head = ['ID', 'Unit', 'Category', 'Name', 'Mobile', 'Company', 'Persons', 'Purpose', 'Whom to meet', 'Material', 'Qty', 'Challan', 'Vehicle', 'ID proof',
-    'Requested at', 'Requested by', 'Status', 'Decided at', 'Decided by', 'Admin remark', 'IN time', 'OUT time', 'Out by', 'Out remark', 'Minutes inside', 'Time inside'];
+    'Requested at', 'Requested by', 'Status', 'Decided at', 'Decided by', 'Auto-approved', 'Admin remark', 'IN time', 'OUT time', 'Out by', 'Out remark', 'Minutes inside', 'Time inside'];
   const t = (iso) => (iso ? new Date(iso).toLocaleString() : '');
   const lines = rows.map((r) => [r.id, r.unit_name, CAT[catOf(r)].label, r.visitor_name, r.phone, r.company, r.persons_count, r.purpose, r.whom_to_meet,
     r.material_desc, r.material_qty, r.challan_no, r.vehicle_no, r.id_proof, t(r.requested_at), r.requested_by_name, statusLabel(r.status), t(r.decided_at),
-    r.decided_by_name, r.admin_remark, t(r.in_time), t(r.out_time), r.out_by_name, r.out_remark,
+    r.decided_by_name, r.auto_approved ? 'Yes' : '', r.admin_remark, t(r.in_time), t(r.out_time), r.out_by_name, r.out_remark,
     r.in_time ? Math.round(insideMs(r) / 60000) : '', r.in_time ? fmtDur(insideMs(r)) : '']);
   const csv = [head, ...lines].map((l) => l.map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\r\n');
   const a = document.createElement('a');

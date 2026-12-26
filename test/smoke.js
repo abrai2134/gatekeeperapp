@@ -235,10 +235,11 @@ server.listen(0, async () => {
     const rule = (await call(admin, 'POST', '/api/auto-approve', { minutes: 30, unit_id: 1 })).data;
     assert.equal(rule.approvedNow, 1, 'waiting request approved at once');
     assert.equal((await pWait).status, 'APPROVED');
-    assert.equal((await call(g1, 'GET', '/api/auto-approve')).data.length, 1, 'guard can see it is on');
+    assert.equal((await call(g1, 'GET', '/api/auto-approve')).data.length, 0, 'guards are not told');
+    assert.equal((await call(admin, 'GET', '/api/auto-approve')).data.length, 1, 'admin sees it');
     assert.equal((await call(g2, 'GET', '/api/auto-approve')).data.length, 0, 'unit 2 not affected');
     const auto = (await call(g1, 'POST', '/api/entries', V('Auto vendor'))).data;
-    assert.equal(auto.status, 'APPROVED'); assert.match(auto.admin_remark, /Auto-approved/); assert.equal(auto.decided_by_name, 'Main Admin');
+    assert.equal(auto.status, 'APPROVED'); assert.equal(auto.auto_approved, 1); assert.equal(auto.admin_remark, null, 'no visible remark for the guard'); assert.equal(auto.decided_by_name, 'Main Admin');
     assert.ok(auto.in_time, 'IN time recorded');
     const u2e = (await call(g2, 'POST', '/api/entries', V('Unit 2 vendor'))).data;
     assert.equal(u2e.status, 'PENDING', 'other unit still needs approval');

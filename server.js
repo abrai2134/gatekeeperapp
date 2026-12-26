@@ -118,9 +118,11 @@ CREATE TABLE IF NOT EXISTS people (
 CREATE INDEX IF NOT EXISTS idx_people_cat ON people(category, unit_id);
 `);
 for (const [col, def] of [['reminder_count', 'INTEGER NOT NULL DEFAULT 0'], ['last_reminded_at', 'TEXT'],
-  ['category', "TEXT NOT NULL DEFAULT 'VISITOR'"], ['person_id', 'INTEGER']]) {
+  ['category', "TEXT NOT NULL DEFAULT 'VISITOR'"], ['person_id', 'INTEGER'], ['auto_approved', 'INTEGER NOT NULL DEFAULT 0']]) {
   if (!db.prepare('PRAGMA table_info(entries)').all().some((c) => c.name === col)) db.exec(`ALTER TABLE entries ADD COLUMN ${col} ${def}`);
 }
+// earlier auto-approved entries carried a visible remark – move it to the hidden flag
+db.exec("UPDATE entries SET auto_approved = 1, admin_remark = NULL WHERE admin_remark = '⚡ Auto-approved'");
 if (!db.prepare('PRAGMA table_info(people)').all().some((c) => c.name === 'photo_at')) {
   db.exec('ALTER TABLE people ADD COLUMN photo_at TEXT'); // changes when the saved photo changes (refreshes the picture)
 }
@@ -482,7 +484,7 @@ const ENTRY_SELECT = `
   SELECT e.id, e.unit_id, un.name AS unit_name,
          CASE WHEN un.sound BETWEEN 1 AND 6 THEN un.sound ELSE ((un.id - 1) % 6) + 1 END AS unit_sound, e.entry_type, e.category, e.person_id, e.visitor_name, e.phone, e.company, e.purpose,
          e.whom_to_meet, e.vehicle_no, e.id_proof, e.persons_count, e.material_desc, e.material_qty, e.challan_no,
-         (e.photo IS NOT NULL) AS has_photo, e.status, e.requested_at, e.decided_at, e.admin_remark,
+         (e.photo IS NOT NULL) AS has_photo, e.status, e.requested_at, e.decided_at, e.admin_remark, e.auto_approved,
          e.in_time, e.out_time, e.out_remark,
          rq.name AS requested_by_name, dc.name AS decided_by_name, ob.name AS out_by_name
   FROM entries e
@@ -635,8 +637,8 @@ app.post('/api/entries', auth, (req, res) => {
   if (rule) {
     // ⚡ auto approve is ON: approved straight away, admins only get a small notice
     const t = now();
-    db.prepare(`UPDATE entries SET status='APPROVED', decided_by=?, decided_at=?, in_time=?, admin_remark=? WHERE id=?`)
-      .run(rule.created_by, t, t, '⚡ Auto-approved', entry.id);
+    db.prepare(`UPDATE entries SET status='APPROVED', decided_by=?, decided_at=?, in_time=?, auto_approved=1 WHERE id=?`)
+      .run(rule.created_by, t, t, entry.id);
     entry = getEntry(entry.id);
     broadcastEntry('entry:new', entry);
     pushToUsers(adminIdsForUnit(unitId), {
@@ -694,11 +696,11 @@ app.get('/api/entries/:id/photo', auth, (req, res) => {
 });
 
 // approve / reject one waiting entry and tell the guards and the other admins
-function decideEntry(id, decider, decision, remark) {
+function decideEntry(id, decider, decision, remark, auto = false) {
   const t = now();
-  const r = db.prepare(`UPDATE entries SET status=?, decided_by=?, decided_at=?, admin_remark=?, in_time=?
+  const r = db.prepare(`UPDATE entries SET status=?, decided_by=?, decided_at=?, admin_remark=?, in_time=?, auto_approved=?
                         WHERE id=? AND status='PENDING'`)
-    .run(decision, decider.id, t, clean(remark, 300), decision === 'APPROVED' ? t : null, id);
+    .run(decision, decider.id, t, clean(remark, 300), decision === 'APPROVED' ? t : null, auto ? 1 : 0, id);
   if (!r.changes) return null;
   const updated = getEntry(id);
   broadcastEntry('entry:updated', updated);
@@ -738,8 +740,8 @@ function autoRulesFor(user) {
                      WHERE r.stopped_at IS NULL AND r.until > ? ${s2 == null ? '' : 'AND (r.unit_id IS NULL OR r.unit_id = ?)'}
                      ORDER BY r.until`).all(now(), ...(s2 == null ? [] : [s2]));
 }
-const autoChanged = () => io.emit('auto:changed');
-app.get('/api/auto-approve', auth, (req, res) => res.json(autoRulesFor(req.user)));
+const autoChanged = () => io.emit('auto:changed'); // guards get an empty list, so they never see it
+app.get('/api/auto-approve', auth, (req, res) => res.json(req.user.role === 'admin' ? autoRulesFor(req.user) : []));
 app.post('/api/auto-approve', auth, requireRole('admin'), (req, res) => {
   if (!canApprove(req.user)) return res.status(403).json({ error: 'You do not have approval access' });
   const minutes = Math.round(Number(req.body?.minutes));
@@ -755,7 +757,7 @@ app.post('/api/auto-approve', auth, requireRole('admin'), (req, res) => {
   // requests already waiting in that scope are approved now as well
   const pending = db.prepare(`SELECT id FROM entries WHERE status = 'PENDING' ${unitId == null ? '' : 'AND unit_id = ?'}`).all(...(unitId == null ? [] : [unitId]));
   let approvedNow = 0;
-  for (const { id } of pending) if (decideEntry(id, req.user, 'APPROVED', '⚡ Auto-approved')) approvedNow++;
+  for (const { id } of pending) if (decideEntry(id, req.user, 'APPROVED', null, true)) approvedNow++;
   autoChanged();
   res.json({ id: r.lastInsertRowid, unit_id: unitId, until, approvedNow });
 });
