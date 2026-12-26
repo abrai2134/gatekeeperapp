@@ -167,6 +167,7 @@ class AlertActivity : Activity() {
             textSize = 17f
         }
         body.addView(remark, matchWrap().apply { topMargin = dp(14) })
+        if (isMainAdmin()) body.addView(autoApproveBox(e), matchWrap().apply { topMargin = dp(14) })
 
         val buttons = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -217,6 +218,74 @@ class AlertActivity : Activity() {
         reject.setOnClickListener { decide("REJECTED") }
         approve.setOnClickListener { decide("APPROVED") }
         setContentView(root)
+    }
+
+    /** Main admin only: approve this request and turn on auto approve for a while */
+    private fun isMainAdmin(): Boolean = try {
+        val u = JSONObject(Prefs.userJson ?: "{}")
+        u.optString("role") == "admin" && u.isNull("unit_id")
+    } catch (e: Exception) { false }
+
+    private fun autoApproveBox(e: JSONObject): View {
+        val box = column(Color.parseColor("#F0FDF4")).apply {
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#F0FDF4")); cornerRadius = 12 * d
+                setStroke(dp(2), Color.parseColor("#86EFAC"))
+            }
+        }
+        box.addView(text("⚡ Approve & auto-approve", 17f, Color.parseColor("#14532D"), bold = true))
+        val unitId = e.optInt("unit_id", 0)
+        var allUnits = false
+        val scope = Button(this).apply {
+            isAllCaps = false; textSize = 14f
+            text = "For: ${e.optString("unit_name", "this unit")}  (tap for All units)"
+            setOnClickListener {
+                allUnits = !allUnits
+                text = if (allUnits) "For: ALL units  (tap for this unit)" else "For: ${e.optString("unit_name", "this unit")}  (tap for All units)"
+            }
+        }
+        box.addView(scope, matchWrap())
+        val times = listOf(15 to "15 min", 30 to "30 min", 60 to "1 hour", 120 to "2 hours", 240 to "4 hours", 480 to "8 hours")
+        for (row in times.chunked(3)) {
+            val line = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            for ((m, label) in row) {
+                val b = Button(this).apply {
+                    text = label; isAllCaps = false; textSize = 15f
+                    setTextColor(Color.parseColor("#14532D"))
+                    setOnClickListener {
+                        val where = if (allUnits) "ALL units" else e.optString("unit_name", "this unit")
+                        android.app.AlertDialog.Builder(this@AlertActivity)
+                            .setMessage("Approve this request and auto-approve every entry for $where for $label?")
+                            .setPositiveButton("Yes, start") { _, _ -> startAuto(m, if (allUnits) null else unitId, where, label) }
+                            .setNegativeButton("Cancel", null)
+                            .show()
+                    }
+                }
+                line.addView(b, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            }
+            box.addView(line, matchWrap())
+        }
+        box.addView(text("Approves this request now and every new entry for the chosen time.", 13f, Color.parseColor("#64748B")))
+        return box
+    }
+
+    private fun startAuto(minutes: Int, unitId: Int?, where: String, label: String) {
+        stopRing()
+        busy = true
+        val json = JSONObject().put("minutes", minutes).put("unit_id", unitId ?: JSONObject.NULL).toString()
+        Api.io.execute {
+            val r = Api.request("POST", "/api/auto-approve", json)
+            runOnUiThread {
+                busy = false
+                if (r.ok) {
+                    Toast.makeText(this, "✔ Approved · ⚡ Auto approve ON for $where ($label)", Toast.LENGTH_LONG).show()
+                    finish()
+                } else {
+                    Toast.makeText(this, r.error(), Toast.LENGTH_LONG).show()
+                }
+            }
+        }
     }
 
     // ---------------------------------------------------------------- guard: green / red

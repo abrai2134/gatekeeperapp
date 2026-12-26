@@ -532,6 +532,12 @@ function openDecision(e) {
       <button class="btn red big" data-action="decide" data-id="${e.id}" data-decision="REJECTED">✖ Reject</button>
       <button class="btn green big" data-action="decide" data-id="${e.id}" data-decision="APPROVED">✔ Approve</button>
     </div>
+    ${isSuper() ? `<div class="auto-quick">
+      <div class="row"><b class="grow">⚡ Approve &amp; auto-approve</b>
+        <select id="aq-scope" style="width:auto;padding:6px 8px"><option value="${e.unit_id}">This unit (${esc(e.unit_name)})</option><option value="">All units</option></select></div>
+      <div class="aq-times">${AUTO_TIMES.map(([m, t]) => `<button type="button" class="btn sm" data-action="auto-quick" data-min="${m}" data-id="${e.id}">${t}</button>`).join('')}</div>
+      <div class="small muted">Approves this request now and every new entry for the chosen time.</div>
+    </div>` : ''}
     <button class="btn block" style="margin-top:10px" data-action="later">Decide later</button>`, { type: 'decision', id: e.id });
 }
 async function decide(id, decision, btn) {
@@ -1222,6 +1228,25 @@ document.addEventListener('click', async (ev) => {
         toast(`⚡ Auto approve ON for ${scope} until ${fmtTime(r.until)}${r.approvedNow ? ` · ${r.approvedNow} waiting approved` : ''}`, 'ok');
         render();
       } catch (e) { toast(e.message, 'err'); }
+      break;
+    }
+    case 'auto-quick': {
+      if (!isSuper()) break;
+      const minutes = Number(el.dataset.min);
+      const unitId = $('#aq-scope')?.value || '';
+      const scope = unitId ? (S.units.find((u) => String(u.id) === String(unitId))?.name || 'this unit') : 'ALL units';
+      const label = AUTO_TIMES.find(([m]) => m === minutes)?.[1] || `${minutes} min`;
+      if (!confirm(`Approve this request and auto-approve every entry for ${scope} for ${label}?`)) break;
+      el.disabled = true;
+      try {
+        const r = await api('/api/auto-approve', { body: { minutes, unit_id: unitId || null } });
+        S.decisionQueue = S.decisionQueue.filter((x) => x !== id);
+        closeModal();
+        await loadAuto();
+        toast(`✔ Approved · ⚡ Auto approve ON for ${scope} until ${fmtTime(r.until)}`, 'ok');
+        render();
+        showNextDecision();
+      } catch (e) { toast(e.message, 'err'); el.disabled = false; }
       break;
     }
     case 'auto-stop': {
