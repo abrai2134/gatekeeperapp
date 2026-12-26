@@ -82,6 +82,15 @@ CREATE TABLE IF NOT EXISTS push_subs (
   data TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS auto_rules (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  unit_id INTEGER REFERENCES units(id),      -- NULL = all units
+  until TEXT NOT NULL,
+  created_by INTEGER NOT NULL REFERENCES users(id),
+  created_at TEXT NOT NULL,
+  stopped_at TEXT,
+  stopped_by INTEGER REFERENCES users(id)
+);
 CREATE TABLE IF NOT EXISTS fcm_tokens (
   token TEXT PRIMARY KEY,
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -621,7 +630,22 @@ app.post('/api/entries', auth, (req, res) => {
     .run(unitId, type, category, personId, name, clean(b.phone, 20), clean(b.company, 100), clean(b.purpose, 300), clean(b.whom_to_meet, 100),
       clean(b.vehicle_no, 30), clean(b.id_proof, 100), Math.max(1, parseInt(b.persons_count, 10) || 1),
       clean(b.material_desc, 500), clean(b.material_qty, 100), clean(b.challan_no, 50), photo, req.user.id, now());
-  const entry = getEntry(r.lastInsertRowid);
+  let entry = getEntry(r.lastInsertRowid);
+  const rule = activeAutoRule(unitId);
+  if (rule) {
+    // ⚡ auto approve is ON: approved straight away, admins only get a small notice
+    const t = now();
+    db.prepare(`UPDATE entries SET status='APPROVED', decided_by=?, decided_at=?, in_time=?, admin_remark=? WHERE id=?`)
+      .run(rule.created_by, t, t, '⚡ Auto-approved', entry.id);
+    entry = getEntry(entry.id);
+    broadcastEntry('entry:new', entry);
+    pushToUsers(adminIdsForUnit(unitId), {
+      title: `✅ Auto-approved – ${entry.unit_name}`,
+      body: `${CATEGORY_LABEL[category].split(' ')[0]} ${entry.visitor_name}${entry.company ? ' (' + entry.company + ')' : ''}${entry.purpose ? ' – ' + entry.purpose : ''}`,
+      tag: `entry-${entry.id}`, entryId: entry.id, kind: 'info', sound: entry.unit_sound,
+    });
+    return res.json(entry);
+  }
   broadcastEntry('entry:new', entry);
   const what = `${CATEGORY_LABEL[category].split(' ')[0]} ${entry.visitor_name}${entry.company ? ' (' + entry.company + ')' : ''}` +
     `${entry.purpose ? ' – ' + entry.purpose : ''}${entry.material_desc ? ' – ' + entry.material_desc : ''}`;
@@ -669,6 +693,26 @@ app.get('/api/entries/:id/photo', auth, (req, res) => {
   res.set('Content-Type', m[1]).set('Cache-Control', 'private, max-age=86400').send(Buffer.from(m[2], 'base64'));
 });
 
+// approve / reject one waiting entry and tell the guards and the other admins
+function decideEntry(id, decider, decision, remark) {
+  const t = now();
+  const r = db.prepare(`UPDATE entries SET status=?, decided_by=?, decided_at=?, admin_remark=?, in_time=?
+                        WHERE id=? AND status='PENDING'`)
+    .run(decision, decider.id, t, clean(remark, 300), decision === 'APPROVED' ? t : null, id);
+  if (!r.changes) return null;
+  const updated = getEntry(id);
+  broadcastEntry('entry:updated', updated);
+  const ok = decision === 'APPROVED';
+  pushToUsers(guardIdsForUnit(updated.unit_id), {
+    title: ok ? `✅ APPROVED – allow entry` : `❌ REJECTED – do not allow`,
+    body: `${updated.visitor_name}${updated.admin_remark ? '\nRemark: ' + updated.admin_remark : ''}\nBy ${decider.name}`,
+    tag: `entry-${updated.id}`, entryId: updated.id, kind: ok ? 'approved' : 'rejected', entry: updated,
+  });
+  // close the alert on other admins' Android phones
+  pushToUsers(adminIdsForUnit(updated.unit_id), { kind: 'closed', entryId: updated.id, by: decider.name, status: decision }, { web: false });
+  return updated;
+}
+
 app.post('/api/entries/:id/decision', auth, requireRole('admin'), (req, res) => {
   const e = getEntry(req.params.id);
   if (!e || !canAccessUnit(req.user, e.unit_id)) return res.status(404).json({ error: 'Request not found' });
@@ -676,22 +720,54 @@ app.post('/api/entries/:id/decision', auth, requireRole('admin'), (req, res) => 
   if (e.status !== 'PENDING') return res.status(409).json({ error: `Already ${e.status.toLowerCase()} by ${e.decided_by_name || 'someone'}` });
   const decision = req.body?.decision === 'APPROVED' ? 'APPROVED' : req.body?.decision === 'REJECTED' ? 'REJECTED' : null;
   if (!decision) return res.status(400).json({ error: 'Decision must be APPROVED or REJECTED' });
-  const t = now();
-  const r = db.prepare(`UPDATE entries SET status=?, decided_by=?, decided_at=?, admin_remark=?, in_time=?
-                        WHERE id=? AND status='PENDING'`)
-    .run(decision, req.user.id, t, clean(req.body.remark, 300), decision === 'APPROVED' ? t : null, e.id);
-  if (!r.changes) return res.status(409).json({ error: 'Already decided' });
-  const updated = getEntry(e.id);
-  broadcastEntry('entry:updated', updated);
-  const ok = decision === 'APPROVED';
-  pushToUsers(guardIdsForUnit(updated.unit_id), {
-    title: ok ? `✅ APPROVED – allow entry` : `❌ REJECTED – do not allow`,
-    body: `${updated.visitor_name}${updated.admin_remark ? '\nRemark: ' + updated.admin_remark : ''}\nBy ${req.user.name}`,
-    tag: `entry-${updated.id}`, entryId: updated.id, kind: ok ? 'approved' : 'rejected', entry: updated,
-  });
-  // close the alert on other admins' Android phones
-  pushToUsers(adminIdsForUnit(updated.unit_id), { kind: 'closed', entryId: updated.id, by: req.user.name, status: decision }, { web: false });
+  const updated = decideEntry(e.id, req.user, decision, req.body.remark);
+  if (!updated) return res.status(409).json({ error: 'Already decided' });
   res.json(updated);
+});
+
+// ---- ⚡ Auto approve for a time limit (main admin: all units or one unit; unit admin with "Can approve": own unit)
+function activeAutoRule(unitId) {
+  return db.prepare(`SELECT r.*, u.name AS by_name FROM auto_rules r JOIN users u ON u.id = r.created_by
+                     WHERE r.stopped_at IS NULL AND r.until > ? AND (r.unit_id IS NULL OR r.unit_id = ?)
+                     ORDER BY r.unit_id IS NULL, r.until DESC LIMIT 1`).get(now(), unitId);
+}
+function autoRulesFor(user) {
+  const s2 = scopeUnit(user);
+  return db.prepare(`SELECT r.id, r.unit_id, un.name AS unit_name, r.until, r.created_at, u.name AS by_name
+                     FROM auto_rules r JOIN users u ON u.id = r.created_by LEFT JOIN units un ON un.id = r.unit_id
+                     WHERE r.stopped_at IS NULL AND r.until > ? ${s2 == null ? '' : 'AND (r.unit_id IS NULL OR r.unit_id = ?)'}
+                     ORDER BY r.until`).all(now(), ...(s2 == null ? [] : [s2]));
+}
+const autoChanged = () => io.emit('auto:changed');
+app.get('/api/auto-approve', auth, (req, res) => res.json(autoRulesFor(req.user)));
+app.post('/api/auto-approve', auth, requireRole('admin'), (req, res) => {
+  if (!canApprove(req.user)) return res.status(403).json({ error: 'You do not have approval access' });
+  const minutes = Math.round(Number(req.body?.minutes));
+  if (!(minutes >= 5 && minutes <= 24 * 60)) return res.status(400).json({ error: 'Choose a time between 5 minutes and 24 hours' });
+  let unitId = req.body?.unit_id ? Number(req.body.unit_id) : null;
+  if (scopeUnit(req.user) != null) unitId = scopeUnit(req.user); // unit admin: only their unit
+  if (unitId != null && !db.prepare('SELECT 1 FROM units WHERE id = ?').get(unitId)) return res.status(400).json({ error: 'Unit not found' });
+  const t = now();
+  // replaces an earlier rule for the same unit / all units
+  db.prepare('UPDATE auto_rules SET stopped_at = ?, stopped_by = ? WHERE stopped_at IS NULL AND unit_id IS ?').run(t, req.user.id, unitId);
+  const until = new Date(Date.now() + minutes * 60000).toISOString();
+  const r = db.prepare('INSERT INTO auto_rules(unit_id, until, created_by, created_at) VALUES (?,?,?,?)').run(unitId, until, req.user.id, t);
+  // requests already waiting in that scope are approved now as well
+  const pending = db.prepare(`SELECT id FROM entries WHERE status = 'PENDING' ${unitId == null ? '' : 'AND unit_id = ?'}`).all(...(unitId == null ? [] : [unitId]));
+  let approvedNow = 0;
+  for (const { id } of pending) if (decideEntry(id, req.user, 'APPROVED', '⚡ Auto-approved')) approvedNow++;
+  autoChanged();
+  res.json({ id: r.lastInsertRowid, unit_id: unitId, until, approvedNow });
+});
+app.post('/api/auto-approve/:id/stop', auth, requireRole('admin'), (req, res) => {
+  const rule = db.prepare('SELECT * FROM auto_rules WHERE id = ? AND stopped_at IS NULL').get(req.params.id);
+  if (!rule) return res.status(404).json({ error: 'Auto approve is already off' });
+  if (!canApprove(req.user) || (rule.unit_id == null ? scopeUnit(req.user) != null : !canAccessUnit(req.user, rule.unit_id))) {
+    return res.status(403).json({ error: 'Not allowed' });
+  }
+  db.prepare('UPDATE auto_rules SET stopped_at = ?, stopped_by = ? WHERE id = ?').run(now(), req.user.id, rule.id);
+  autoChanged();
+  res.json({ ok: true });
 });
 
 app.post('/api/entries/:id/exit', auth, (req, res) => {

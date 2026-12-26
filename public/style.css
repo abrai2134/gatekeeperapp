@@ -193,3 +193,9 @@ details.mat summary { cursor: pointer; font-weight: 600; color: #334155; }
 .mode small { color: var(--muted); font-weight: 400; }
 
 .banner.update { background: #ecfdf5; border-color: #6ee7b7; color: #064e3b; }
+
+/* auto approve */
+.auto-card { margin-bottom: 14px; border: 2px solid #bbf7d0; }
+.auto-on { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; background: var(--green-bg); color: #14532d; border-radius: 10px; padding: 10px 12px; margin-top: 8px; }
+.auto-times { grid-template-columns: repeat(3, 1fr); }
+.banner.auto { background: var(--green-bg); border-color: #86efac; color: #14532d; }

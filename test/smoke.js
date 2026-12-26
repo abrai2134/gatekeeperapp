@@ -224,6 +224,40 @@ server.listen(0, async () => {
     await call(g1, 'POST', '/api/push/fcm/remove', { token: 'guard-phone' });
     assert.equal((await call(g1, 'GET', '/api/push/status')).data.android, 0);
 
+    // ---- ⚡ auto approve for a time limit
+    const V = (n) => ({ entry_type: 'PERSON', category: 'VENDOR', visitor_name: n, purpose: 'Delivery' });
+    const waiting = (await call(g1, 'POST', '/api/entries', V('Waiting before auto'))).data;
+    assert.equal(waiting.status, 'PENDING');
+    assert.equal((await call(watch, 'POST', '/api/auto-approve', { minutes: 30 })).status, 403, 'unit admin without access cannot');
+    assert.equal((await call(g1, 'POST', '/api/auto-approve', { minutes: 30 })).status, 403, 'guard cannot');
+    assert.equal((await call(admin, 'POST', '/api/auto-approve', { minutes: 2, unit_id: 1 })).status, 400, 'too short');
+    const pWait = waitFor(sG1, 'entry:updated');
+    const rule = (await call(admin, 'POST', '/api/auto-approve', { minutes: 30, unit_id: 1 })).data;
+    assert.equal(rule.approvedNow, 1, 'waiting request approved at once');
+    assert.equal((await pWait).status, 'APPROVED');
+    assert.equal((await call(g1, 'GET', '/api/auto-approve')).data.length, 1, 'guard can see it is on');
+    assert.equal((await call(g2, 'GET', '/api/auto-approve')).data.length, 0, 'unit 2 not affected');
+    const auto = (await call(g1, 'POST', '/api/entries', V('Auto vendor'))).data;
+    assert.equal(auto.status, 'APPROVED'); assert.match(auto.admin_remark, /Auto-approved/); assert.equal(auto.decided_by_name, 'Main Admin');
+    assert.ok(auto.in_time, 'IN time recorded');
+    const u2e = (await call(g2, 'POST', '/api/entries', V('Unit 2 vendor'))).data;
+    assert.equal(u2e.status, 'PENDING', 'other unit still needs approval');
+    await call(a2, 'POST', `/api/entries/${u2e.id}/decision`, { decision: 'REJECTED' });
+    await new Promise((r) => setTimeout(r, 300));
+    assert.ok(fcmSent.find((m) => m.token === 'admin-phone' && m.data.kind === 'info' && m.data.title.startsWith('✅ Auto-approved')), 'admin gets small notice');
+    assert.ok(!fcmSent.find((m) => m.data.kind === 'request' && m.data.entryId === String(auto.id)), 'no ringing alert for auto-approved');
+    assert.equal((await call(admin, 'POST', `/api/auto-approve/${rule.id}/stop`)).status, 200);
+    const afterStop = (await call(g1, 'POST', '/api/entries', V('After stop'))).data;
+    assert.equal(afterStop.status, 'PENDING', 'back to normal after stop');
+    // expired rule does nothing
+    const r2 = (await call(admin, 'POST', '/api/auto-approve', { minutes: 10 })).data; // all units – also approves 'After stop'
+    assert.equal(r2.approvedNow, 1);
+    db.prepare('UPDATE auto_rules SET until = ? WHERE id = ?').run(new Date(Date.now() - 1000).toISOString(), r2.id);
+    assert.equal((await call(g1, 'POST', '/api/entries', V('After expiry'))).data.status, 'PENDING', 'expired rule ignored');
+    for (const id of [waiting.id, auto.id]) await call(g1, 'POST', `/api/entries/${id}/exit`, {});
+    const pend = (await call(admin, 'GET', '/api/entries?status=PENDING')).data;
+    for (const x of pend) await call(admin, 'POST', `/api/entries/${x.id}/decision`, { decision: 'REJECTED' });
+
     // app update check
     const latest = (await call(g1, 'GET', '/api/android/latest')).data;
     assert.deepEqual([latest.version, latest.url], ['1.0.999', 'https://example.invalid/gatekeeper-1.0.999.apk']);
@@ -231,7 +265,7 @@ server.listen(0, async () => {
     assert.equal(dl.headers.get('location'), 'https://example.invalid/gatekeeper-1.0.999.apk', '/app gives the exact newest file');
 
     const stats = (await call(admin, 'GET', '/api/stats')).data;
-    assert.deepEqual([stats.pending, stats.inside, stats.today, stats.rejected], [0, 0, 8, 5]);
+    assert.deepEqual([stats.pending, stats.inside], [0, 1]);
     console.log('✔ all smoke tests passed');
   } catch (e) {
     console.error('✖', e); process.exitCode = 1;

@@ -297,6 +297,7 @@ function updateBanner() {
 }
 async function start() {
   checkAppUpdate(true);
+  loadAuto();
   if (Native) { try { Native.setSession(S.token, JSON.stringify(S.user)); } catch { /* ignore */ } }
   S.tab = isAdmin() ? 'requests' : 'new';
   S.units = await api('/api/units');
@@ -311,6 +312,37 @@ async function start() {
 }
 
 // live data = pending + inside + last 24h
+// ---- ⚡ Auto approve for a time limit
+const AUTO_TIMES = [[15, '15 min'], [30, '30 min'], [60, '1 hour'], [120, '2 hours'], [240, '4 hours'], [480, '8 hours']];
+async function loadAuto() {
+  try { S.autoRules = await api('/api/auto-approve'); } catch { /* ignore */ }
+}
+const activeAuto = () => (S.autoRules || []).filter((r) => new Date(r.until) > new Date());
+const minsLeft = (r) => Math.max(0, Math.ceil((new Date(r.until) - Date.now()) / 60000));
+const leftText = (r) => { const m = minsLeft(r); return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m left` : `${m} min left`; };
+function autoBanner() {
+  const act = activeAuto();
+  if (!act.length || S.tab === 'requests') return '';
+  return act.map((r) => `<div class="banner auto">⚡ <b>Auto approve ON</b> – ${esc(r.unit_name || 'All units')} until ${fmtTime(r.until)}
+    (<span class="auto-left" data-until="${esc(r.until)}">${leftText(r)}</span>)${isAdmin() ? '' : ' – entries are approved instantly'}</div>`).join('');
+}
+function autoPanelHTML() {
+  if (!isApprover()) return '';
+  const act = activeAuto();
+  const f = S.autoForm || (S.autoForm = { minutes: 60, unit_id: isSuper() ? '' : String(S.user.unit_id) });
+  return `<div class="card auto-card">
+    <div class="row"><b class="grow">⚡ Auto approve</b>${act.length ? '<span class="pill APPROVED">ON</span>' : '<span class="pill EXITED">OFF</span>'}</div>
+    ${act.map((r) => `<div class="auto-on">
+      <span class="grow">✅ <b>${esc(r.unit_name || 'All units')}</b>: every entry is approved instantly until <b>${fmtTime(r.until)}</b>
+        (<span class="auto-left" data-until="${esc(r.until)}">${leftText(r)}</span>) · started by ${esc(r.by_name)}</span>
+      <button class="btn red sm" data-action="auto-stop" data-id="${r.id}">■ Stop</button></div>`).join('')}
+    <p class="small muted" style="margin:6px 0">${act.length ? 'Start again to change the time.' : 'Approve every entry automatically for a while (e.g. shift change, rush hour). Waiting requests are approved too.'}</p>
+    ${isSuper() ? `<label>For</label><select id="auto-unit"><option value="">All units</option>${S.units.map((u) => `<option value="${u.id}" ${String(f.unit_id) === String(u.id) ? 'selected' : ''}>${esc(u.name)}</option>`).join('')}</select>` : ''}
+    <label>For how long</label>
+    <div class="chips auto-times">${AUTO_TIMES.map(([m, t]) => `<label class="chip"><input type="radio" name="auto-minutes" value="${m}" ${Number(f.minutes) === m ? 'checked' : ''}><span>${t}</span></label>`).join('')}</div>
+    <button class="btn green block" style="margin-top:12px" data-action="auto-start">⚡ Start auto approve</button>
+  </div>`;
+}
 async function refreshLive() {
   const since = new Date(Date.now() - 864e5).toISOString();
   const [open, recent, stats] = await Promise.all([
@@ -335,6 +367,7 @@ function connectSocket() {
   sock.on('connect_error', (err) => { S.connected = false; if (err.message === 'unauthorized') logout(true); render(); });
   sock.on('entry:new', onEntryNew);
   sock.on('entry:updated', onEntryUpdated);
+  sock.on('auto:changed', () => loadAuto().then(render));
   sock.on('me:updated', (u) => {
     const had = isApprover();
     S.user = { ...S.user, ...u };
@@ -395,7 +428,11 @@ async function refreshStats() {
 function onEntryNew(e) {
   S.entries[e.id] = e;
   refreshStats().then(render);
-  if (isAdmin() && !isApprover()) {
+  if (isAdmin() && e.status === 'APPROVED') {
+    // ⚡ auto approve is ON: just a small notice
+    playUnitSound(e.unit_sound, true);
+    toast(`✅ Auto-approved – ${e.visitor_name} (${CAT[catOf(e)].label})${isSuper() ? ' · ' + e.unit_name : ''}`, 'ok');
+  } else if (isAdmin() && !isApprover()) {
     // unit admin without approval access: just inform
     playUnitSound(e.unit_sound, true);
     toast(`🟡 IN request – ${e.visitor_name} (${CAT[catOf(e)].label}) is waiting for admin approval`);
@@ -659,7 +696,7 @@ function render() {
       <button data-action="logout">Logout</button>
     </header>
     <nav class="tabs">${tabs.map(([k, label, n]) => `<button class="tab ${S.tab === k ? 'active' : ''}" data-action="tab" data-tab="${k}">${label}${n ? `<span class="badge">${n}</span>` : ''}</button>`).join('')}</nav>
-    <main>${updateBanner()}${pushBanner()}${viewHTML()}</main>`;
+    <main>${updateBanner()}${autoBanner()}${pushBanner()}${viewHTML()}</main>`;
   if (keep) restoreForm(keep);
   syncStaffRules();
   if (S.tab === 'reports' && !S.report.filters) runReport();
@@ -670,7 +707,7 @@ function viewHTML() {
   switch (S.tab) {
     case 'new': return newEntryHTML();
     case 'waiting': return `<h2>Waiting for admin approval</h2>${listOrEmpty(liveList('PENDING'), '⏳', 'No requests waiting')}`;
-    case 'requests': return `${statsHTML()}<h2>Pending requests</h2>${isApprover() ? '' : '<div class="banner">👁 View only – you are informed of every IN / OUT for your unit. The main admin approves (they can give you approval access).</div>'}${listOrEmpty(liveList('PENDING'), '✅', 'No pending requests. New requests will pop up here with a sound.')}`;
+    case 'requests': return `${statsHTML()}${autoPanelHTML()}<h2>Pending requests</h2>${isApprover() ? '' : '<div class="banner">👁 View only – you are informed of every IN / OUT for your unit. The main admin approves (they can give you approval access).</div>'}${listOrEmpty(liveList('PENDING'), '✅', 'No pending requests. New requests will pop up here with a sound.')}`;
     case 'inside': return `${isAdmin() ? statsHTML() : ''}<h2>Inside now <span class="muted small">(tap Mark OUT when they leave)</span></h2>${listOrEmpty(liveList('APPROVED'), '🏭', 'Nobody is inside right now')}`;
     case 'today': return `<h2>Last 24 hours</h2>${listOrEmpty(liveList(), '📋', 'No entries in the last 24 hours')}`;
     case 'reports': return reportsHTML();
@@ -888,10 +925,18 @@ async function submitEntry(form) {
     S.draft = { category: cat, photo: null, person_id: null, search: '' };
     form.reset();
     if (cat === 'STAFF' || cat === 'VENDOR') loadPeople();
-    toast(`Sent to admin ✔ – ${e.visitor_name}. You will be notified.`, 'ok');
-    S.tab = 'waiting';
     await refreshStats();
-    render();
+    if (e.status === 'APPROVED') {
+      // ⚡ auto approve is ON
+      S.tab = 'inside';
+      render();
+      beep(SOUND.approved); vibrate([200, 100, 200]);
+      showResult(e);
+    } else {
+      toast(`Sent to admin ✔ – ${e.visitor_name}. You will be notified.`, 'ok');
+      S.tab = 'waiting';
+      render();
+    }
   } catch (err) { toast(err.message, 'err'); btn.disabled = false; btn.textContent = 'Send for approval ➜'; }
 }
 
@@ -1162,6 +1207,29 @@ document.addEventListener('click', async (ev) => {
     case 'enable-push': enablePush(); break;
     case 'test-push': testPush(el); break;
     case 'voice': startVoice(el.dataset.field); break;
+    case 'auto-start': {
+      const minutes = Number(document.querySelector('[name=auto-minutes]:checked')?.value || 60);
+      const unitSel = $('#auto-unit');
+      const unitId = unitSel ? unitSel.value : String(S.user.unit_id);
+      S.autoForm = { minutes, unit_id: unitId };
+      const scope = unitId ? (S.units.find((u) => String(u.id) === String(unitId))?.name || 'this unit') : 'ALL units';
+      const label = AUTO_TIMES.find(([m]) => m === minutes)?.[1] || `${minutes} min`;
+      const waitingNow = liveList('PENDING').filter((x) => !unitId || String(x.unit_id) === String(unitId)).length;
+      if (!confirm(`Auto approve every entry for ${scope} for ${label}?${waitingNow ? `\n\n${waitingNow} waiting request(s) will be approved now.` : ''}`)) break;
+      try {
+        const r = await api('/api/auto-approve', { body: { minutes, unit_id: unitId || null } });
+        await loadAuto();
+        toast(`⚡ Auto approve ON for ${scope} until ${fmtTime(r.until)}${r.approvedNow ? ` · ${r.approvedNow} waiting approved` : ''}`, 'ok');
+        render();
+      } catch (e) { toast(e.message, 'err'); }
+      break;
+    }
+    case 'auto-stop': {
+      if (!confirm('Stop auto approve? New entries will need approval again.')) break;
+      try { await api(`/api/auto-approve/${id}/stop`, { body: {} }); await loadAuto(); toast('Auto approve stopped – approval needed again', 'ok'); render(); }
+      catch (e) { toast(e.message, 'err'); }
+      break;
+    }
     case 'update-later':
       try { localStorage.setItem('gk_update_later', S.latestApp.version); localStorage.setItem('gk_update_later_until', String(Date.now() + 24 * 3600 * 1000)); } catch { /* ignore */ }
       render(); break;
@@ -1328,8 +1396,14 @@ document.addEventListener('submit', async (ev) => {
   } catch (e) { toast(e.message, 'err'); }
 });
 
-// live "time inside" counters
+// live "time inside" counters + auto approve countdown
 setInterval(() => {
+  let expired = false;
+  document.querySelectorAll('.auto-left[data-until]').forEach((el) => {
+    const r = { until: el.dataset.until };
+    if (minsLeft(r) <= 0) expired = true; else el.textContent = leftText(r);
+  });
+  if (expired && S.user) loadAuto().then(render);
   document.querySelectorAll('.timer[data-since]').forEach((el) => {
     if (el.dataset.until) return;
     el.textContent = fmtDur(Date.now() - new Date(el.dataset.since));
